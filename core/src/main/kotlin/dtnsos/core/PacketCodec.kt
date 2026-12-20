@@ -3,7 +3,7 @@ package dtnsos.core
 import java.util.zip.CRC32
 
 /**
- * Encodes and decodes the canonical 150-byte SOS packet.
+ * Encodes and decodes the canonical 54-byte SOS packet.
  *
  * Layout is defined in ARCHITECTURE.md §4. Do NOT change the layout without:
  *   1. Updating ARCHITECTURE.md §4.
@@ -11,16 +11,15 @@ import java.util.zip.CRC32
  *   3. Updating this file — all in the same commit.
  *
  * Receiver check order (ARCHITECTURE.md §4, last line):
- *   length → CRC → version/type → expiry → Bloom → signature → store
+ *   length → CRC → version/type → expiry → Bloom → store
  * This codec handles length, CRC, and version/type.
- * Expiry, Bloom, and signature are checked by the Router after decode.
+ * Expiry and Bloom are checked by the Router after decode.
  */
 object PacketCodec {
 
     /**
-     * Encode a [SosPacket] into exactly [SosPacket.SIZE_BYTES] = 150 bytes (big-endian).
-     * The [packet] must already have valid [SosPacket.signature] and [SosPacket.crc32] set.
-     * Typically you call [computeCrc32] after signing to fill those fields.
+     * Encode a [SosPacket] into exactly [SosPacket.SIZE_BYTES] = 54 bytes (big-endian).
+     * The [packet] must already have valid [SosPacket.crc32] set.
      */
     fun encode(packet: SosPacket): ByteArray {
         val buf = ByteArray(SosPacket.SIZE_BYTES)
@@ -37,9 +36,7 @@ object PacketCodec {
         buf[SosPacket.OFFSET_TTL_HOURS]  = packet.ttlHours.toByte()
         buf[SosPacket.OFFSET_TOKENS]     = packet.tokens.toByte()
 
-        packet.senderPubKey.copyInto(buf, SosPacket.OFFSET_SENDER_PUB_KEY)
         packet.freeText.copyInto(buf, SosPacket.OFFSET_FREE_TEXT)
-        packet.signature.copyInto(buf, SosPacket.OFFSET_SIGNATURE)
         packet.crc32.copyInto(buf, SosPacket.OFFSET_CRC32)
 
         return buf
@@ -86,43 +83,19 @@ object PacketCodec {
             headCount   = raw[SosPacket.OFFSET_HEAD_COUNT].toUByte(),
             ttlHours    = raw[SosPacket.OFFSET_TTL_HOURS].toUByte(),
             tokens      = raw[SosPacket.OFFSET_TOKENS].toUByte(),
-            senderPubKey = raw.copyOfRange(SosPacket.OFFSET_SENDER_PUB_KEY, SosPacket.OFFSET_SENDER_PUB_KEY + 32),
             freeText    = raw.copyOfRange(SosPacket.OFFSET_FREE_TEXT, SosPacket.OFFSET_FREE_TEXT + 25),
-            signature   = raw.copyOfRange(SosPacket.OFFSET_SIGNATURE, SosPacket.OFFSET_SIGNATURE + 64),
             crc32       = raw.copyOfRange(SosPacket.OFFSET_CRC32, SosPacket.OFFSET_CRC32 + 4),
         )
         return DecodeResult.Ok(packet)
     }
 
     /**
-     * Returns the signed region for Ed25519: bytes [0..23] ‖ [25..81].
-     * Byte 24 (tokens) is intentionally excluded.
-     * Input is a 150-byte encoded buffer.
-     */
-    fun signedRegion(buf: ByteArray): ByteArray {
-        require(buf.size == SosPacket.SIZE_BYTES)
-        val region = ByteArray(24 + 57) // 81 bytes: [0..23]=24 bytes, [25..81]=57 bytes
-        buf.copyInto(region, destinationOffset = 0, startIndex = 0, endIndex = 24)   // [0..23]
-        buf.copyInto(region, destinationOffset = 24, startIndex = 25, endIndex = 82) // [25..81]
-        return region
-    }
-
-    /**
-     * Convenience: build the signed region directly from a [SosPacket] (without full encode).
-     */
-    fun signedRegionFromPacket(packet: SosPacket): ByteArray {
-        // Encode into a temp buffer (signature and crc may be zero at this point)
-        val tempBuf = encode(packet)
-        return signedRegion(tempBuf)
-    }
-
-    /**
-     * Compute CRC32 over buf[0..145] with buf[24] treated as 0.
+     * Compute CRC32 over buf[0..49] with buf[24] treated as 0.
      * Returns the value as a Long (unsigned 32-bit).
      */
     fun computeCrc32OverBuffer(buf: ByteArray): Long {
-        require(buf.size >= 146)
-        val crcBuf = buf.copyOfRange(0, 146)
+        require(buf.size >= SosPacket.OFFSET_CRC32)
+        val crcBuf = buf.copyOfRange(0, SosPacket.OFFSET_CRC32)
         crcBuf[24] = 0 // tokens field zeroed for CRC
         val crc = CRC32()
         crc.update(crcBuf)

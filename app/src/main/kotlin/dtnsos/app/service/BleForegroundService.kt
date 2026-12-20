@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import dtnsos.app.ble.BleAdvertiser
 import dtnsos.app.ble.BleScanner
+import dtnsos.app.net.MqttPublisher
 import dtnsos.core.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,13 +55,14 @@ class BleForegroundService : Service() {
     private var advertiser: BleAdvertiser? = null
     private var scanner: BleScanner? = null
     private var tickerJob: Job? = null
+    private var mqttPublisher: MqttPublisher? = null
+    private val lastRssiById = HashMap<String, Int>()
 
     // Pure Router instance
     lateinit var router: Router
         private set
 
     val nodeId = ByteArray(4) { (0x10 + it).toByte() }
-    val signer = Ed25519Signer.generate(SystemRng)
 
     inner class LocalBinder : Binder() {
         fun getService(): BleForegroundService = this@BleForegroundService
@@ -71,6 +73,7 @@ class BleForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        mqttPublisher = MqttPublisher(applicationContext)
 
         router = Router(
             role = NodeRole.MULE,
@@ -116,9 +119,38 @@ class BleForegroundService : Service() {
                 clock = SystemClock,
                 rng = SystemRng,
                 buffer = router.buffer,
-                bloomFilter = router.bloomFilter
+                bloomFilter = router.bloomFilter,
+                deliveredPolicy = router.deliveredPolicy
             )
             _uiState.value = _uiState.value.copy(role = newRole)
+        }
+    }
+
+    fun setDeliveredPolicy(policy: DeliveredPolicy) {
+        serviceScope.launch(singleThreadContext) {
+            router = Router(
+                role = router.role,
+                nodeId = nodeId,
+                clock = SystemClock,
+                rng = SystemRng,
+                buffer = router.buffer,
+                bloomFilter = router.bloomFilter,
+                deliveredPolicy = policy
+            )
+        }
+    }
+
+    fun notifyRescueAccepted(packetId: ByteArray) {
+        serviceScope.launch(singleThreadContext) {
+            val actions = router.process(RouterEvent.RescueAccepted(packetId))
+            handleRouterActions(actions)
+        }
+    }
+
+    fun notifyRescueCompleted(packetId: ByteArray) {
+        serviceScope.launch(singleThreadContext) {
+            val actions = router.process(RouterEvent.RescueCompleted(packetId))
+            handleRouterActions(actions)
         }
     }
 
@@ -132,7 +164,6 @@ class BleForegroundService : Service() {
                     freeText = freeText,
                     latitude = lat,
                     longitude = lon,
-                    signer = signer,
                     nowMs = nowMs
                 )
             )
@@ -160,6 +191,9 @@ class BleForegroundService : Service() {
                 val actions = router.process(RouterEvent.Tick(System.currentTimeMillis()))
                 handleRouterActions(actions)
                 advertiser?.rotate()
+                serviceScope.launch(Dispatchers.IO) {
+                    mqttPublisher?.flushOutbox()
+                }
             }
         }
 
@@ -177,6 +211,11 @@ class BleForegroundService : Service() {
 
     private fun handleScannedPacket(raw: ByteArray, rssi: Int) {
         val nowMs = System.currentTimeMillis()
+        if (raw.size == SosPacket.SIZE_BYTES) {
+            val idHex = raw.copyOfRange(SosPacket.OFFSET_PACKET_ID, SosPacket.OFFSET_PACKET_ID + 8)
+                .joinToString("") { "%02x".format(it) }
+            lastRssiById[idHex] = rssi
+        }
         val actions = router.process(RouterEvent.Scanned(raw, rssi, nowMs))
         handleRouterActions(actions)
     }
@@ -204,7 +243,21 @@ class BleForegroundService : Service() {
                     Log.i(TAG, "Stored SOS packet: ${action.packet.packetIdHex()}")
                 }
                 is RouterAction.PublishToMqtt -> {
-                    Log.i(TAG, "Gateway delivered SOS: ${action.packet.packetIdHex()}")
+                    val idHex = action.packet.packetIdHex()
+                    val rssi = lastRssiById[idHex] ?: -70
+                    val gwIdHex = nodeId.joinToString("") { "%02x".format(it) }
+                    Log.i(TAG, "Gateway delivered SOS: $idHex")
+                    serviceScope.launch(Dispatchers.IO) {
+                        mqttPublisher?.publishPacket(action.packet, gwIdHex, rssi)
+                    }
+                }
+                is RouterAction.PublishRescueStatus -> {
+                    val idHex = action.packetId.joinToString("") { "%02x".format(it) }
+                    val gwIdHex = nodeId.joinToString("") { "%02x".format(it) }
+                    Log.i(TAG, "Gateway rescue status ${action.status}: $idHex")
+                    serviceScope.launch(Dispatchers.IO) {
+                        mqttPublisher?.publishRescueStatus(idHex, action.status.name, gwIdHex)
+                    }
                 }
                 is RouterAction.Drop -> {
                     Log.d(TAG, "Dropped packet: ${action.reason}")

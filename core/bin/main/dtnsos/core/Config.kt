@@ -10,7 +10,7 @@ object Config {
     const val ROTATION_MS: Long = 1_500L
 
     /** Default spray-and-wait token count L. */
-    const val DEFAULT_L: Int = 8
+    const val DEFAULT_L: Int = 64
 
     /** Maximum packets in the buffer. */
     const val BUFFER_MAX: Int = 500
@@ -39,6 +39,15 @@ object Config {
     /** BLE manufacturer company ID used in the advertisement. 0xFFFF = test/experimental. */
     const val BLE_COMPANY_ID: Int = 0xFFFF
 
-    /** AD structure overhead: [len][0xFF][0xFF 0xFF] = 4 bytes prepended to the 150-byte payload = 154 bytes total. */
-    const val BLE_ADV_PAYLOAD_BYTES: Int = 154
+    /** AD structure overhead: [len][0xFF][0xFF 0xFF] = 4 bytes prepended to the 54-byte payload = 58 bytes total. */
+    const val BLE_ADV_PAYLOAD_BYTES: Int = 58
+
+    /** Default SOS queue radius filter in km (FR-17). */
+    const val DEFAULT_RESCUE_RADIUS_KM: Double = 5.0
+
+    /** Default bounding-box buffer around rescuer-to-victim route in km (FR-18). */
+    const val DEFAULT_BBOX_BUFFER_KM: Double = 2.0
+
+    /** Off-route warning threshold in meters (FR-20). */
+    const val OFF_ROUTE_THRESHOLD_METERS: Double = 75.0
 }

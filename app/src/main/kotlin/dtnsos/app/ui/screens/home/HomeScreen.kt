@@ -209,7 +209,7 @@ private fun CarryOnlyContent(
 }
 
 @Composable
-private fun GatewayContent(gateway: GatewayStatsUi?) {
+fun GatewayContent(gateway: GatewayStatsUi?) {
     val received = gateway?.received ?: 0
     val lastSyncText = gateway?.lastSyncSecondsAgo?.let { "${it} s ago" } ?: "—"
 
@@ -302,7 +302,7 @@ private fun SosActiveContent(
             Spacer(Modifier.height(4.dp))
 
             Text(
-                text = stringResource(R.string.sos_active_caption),
+                text = stringResource(R.string.sos_active_caption, sos.maxCopies),
                 style = DtnType.caption,
                 color = DtnColors.TextSecondary,
                 textAlign = TextAlign.Center

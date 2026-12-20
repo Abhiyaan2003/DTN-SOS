@@ -187,7 +187,7 @@ class FakeMeshRepository(
             message = draft.message,
             sentSecondsAgo = 0,
             carriersSeen = 1,
-            maxCopies = 8,
+            maxCopies = dtnsos.core.Config.DEFAULT_L,
             lifetimeLeftHours = _settings.value.ttlHours,
             locationText = "${"%.2f".format(draft.lat)}°N, ${"%.2f".format(draft.lon)}°E",
             locationApproximate = false
@@ -318,7 +318,7 @@ class FakeMeshRepository(
                 message = "Basement, hearing voices above",
                 sentSecondsAgo = 45,
                 carriersSeen = 3,
-                maxCopies = 8,
+                maxCopies = dtnsos.core.Config.DEFAULT_L,
                 lifetimeLeftHours = 24,
                 locationText = "26.32°N, 89.45°E",
                 locationApproximate = false

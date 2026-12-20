@@ -72,7 +72,11 @@ data class PacketUi(
     val distanceText: String?,
     val tokens: Int,
     val state: PacketState,
-    val lifetimeLeftHours: Int
+    val lifetimeLeftHours: Int,
+    val lat: Double = 0.0,
+    val lon: Double = 0.0,
+    val timestampSec: Long = 0L,
+    val locationManual: Boolean = false
 )
 
 data class SettingsUi(

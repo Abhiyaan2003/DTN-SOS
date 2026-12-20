@@ -29,13 +29,20 @@ sealed class RouterEvent {
         val freeText: String,
         val latitude: Double,
         val longitude: Double,
-        val signer: Ed25519Signer,
         val nowMs: Long
     ) : RouterEvent()
 
     data class UserCancel(
         val packetId: ByteArray,
         val nowMs: Long
+    ) : RouterEvent()
+
+    data class RescueAccepted(
+        val packetId: ByteArray
+    ) : RouterEvent()
+
+    data class RescueCompleted(
+        val packetId: ByteArray
     ) : RouterEvent()
 
     object ClearBuffer : RouterEvent()
@@ -51,6 +58,7 @@ sealed class RouterAction {
     data class EmitAckBeacon(val beacon: AckBeacon) : RouterAction()
     data class EmitGatewayBeacon(val beacon: GatewayBeacon) : RouterAction()
     data class PublishToMqtt(val packet: SosPacket) : RouterAction()
+    data class PublishRescueStatus(val packetId: ByteArray, val status: RescueStatus) : RouterAction()
     data class UiEvent(val kind: String, val message: String, val packetId: ByteArray? = null) : RouterAction()
 }
 
@@ -65,7 +73,8 @@ class Router(
     val clock: Clock = SystemClock,
     val rng: Rng = SystemRng,
     val buffer: PacketBuffer = PacketBuffer(),
-    val bloomFilter: RotatingBloomFilter = RotatingBloomFilter()
+    val bloomFilter: RotatingBloomFilter = RotatingBloomFilter(),
+    val deliveredPolicy: DeliveredPolicy = DeliveredPolicy.ON_ACCEPT
 ) {
     init {
         require(nodeId.size == 4) { "nodeId must be 4 bytes" }
@@ -100,6 +109,8 @@ class Router(
             is RouterEvent.Tick -> handleTick(event, actions)
             is RouterEvent.UserCreatedSos -> handleUserCreatedSos(event, actions)
             is RouterEvent.UserCancel -> handleUserCancel(event, actions)
+            is RouterEvent.RescueAccepted -> handleRescueAccepted(event, actions)
+            is RouterEvent.RescueCompleted -> handleRescueCompleted(event, actions)
             is RouterEvent.ClearBuffer -> handleClearBuffer(actions)
         }
 
@@ -158,14 +169,6 @@ class Router(
             return
         }
 
-        // Step 4: Ed25519 Signature verification
-        val signedRegion = PacketCodec.signedRegion(raw)
-        val validSig = Ed25519Signer.verify(signedRegion, packet.signature, packet.senderPubKey)
-        if (!validSig) {
-            actions.add(RouterAction.Drop(DropReason.SigInvalid, packet.packetId))
-            return
-        }
-
         // Add to Bloom filter
         bloomFilter.add(packet.packetId)
 
@@ -174,9 +177,9 @@ class Router(
             actions.add(RouterAction.PublishToMqtt(packet))
             actions.add(RouterAction.UiEvent("DELIVERED", "SOS delivered to Gateway", packet.packetId))
 
-            // Add to delivered ring (up to 8)
-            deliveredRing.add(packet.packetId)
-            if (deliveredRing.size > 8) deliveredRing.removeAt(0)
+            if (deliveredPolicy == DeliveredPolicy.ON_RECEIVE) {
+                addToDeliveredRing(packet.packetId)
+            }
 
             actions.add(RouterAction.EmitGatewayBeacon(GatewayBeacon(nodeId, ArrayList(deliveredRing))))
             return
@@ -252,7 +255,7 @@ class Router(
 
     private fun handleUserCreatedSos(event: RouterEvent.UserCreatedSos, actions: MutableList<RouterAction>) {
         val packet = SosPacket.create(
-            signer = event.signer,
+            nodeId = nodeId,
             triage = event.triage,
             headCount = event.headCount,
             freeText = event.freeText,
@@ -278,6 +281,30 @@ class Router(
         buffer.remove(event.packetId)
         actions.add(RouterAction.UiEvent("CANCELLED", "SOS cancelled by user", event.packetId))
         updateAdvertiseQueue(actions)
+    }
+
+    private fun handleRescueAccepted(event: RouterEvent.RescueAccepted, actions: MutableList<RouterAction>) {
+        if (role == NodeRole.GATEWAY) {
+            addToDeliveredRing(event.packetId)
+            actions.add(RouterAction.EmitGatewayBeacon(GatewayBeacon(nodeId, ArrayList(deliveredRing))))
+            actions.add(RouterAction.UiEvent("RESCUE_ACCEPTED", "Packet marked delivered in Gateway beacon", event.packetId))
+        }
+    }
+
+    private fun handleRescueCompleted(event: RouterEvent.RescueCompleted, actions: MutableList<RouterAction>) {
+        addToDeliveredRing(event.packetId)
+        if (role == NodeRole.GATEWAY) {
+            actions.add(RouterAction.PublishRescueStatus(event.packetId, RescueStatus.RESCUED))
+            actions.add(RouterAction.EmitGatewayBeacon(GatewayBeacon(nodeId, ArrayList(deliveredRing))))
+        }
+        actions.add(RouterAction.UiEvent("RESCUE_COMPLETED", "SOS marked RESCUED", event.packetId))
+    }
+
+    private fun addToDeliveredRing(packetId: ByteArray) {
+        if (deliveredRing.none { it.contentEquals(packetId) }) {
+            deliveredRing.add(packetId)
+            if (deliveredRing.size > 8) deliveredRing.removeAt(0)
+        }
     }
 
     private fun handleClearBuffer(actions: MutableList<RouterAction>) {

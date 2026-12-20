@@ -1,18 +1,17 @@
 package dtnsos.core
 
 /**
- * Canonical 150-byte SOS packet.
+ * Canonical 54-byte SOS packet.
  *
  * Field layout matches ARCHITECTURE.md §4 exactly.
  * Immutable; per-hop mutable field [tokens] is set by the codec on decode and by the Router before advertising.
  *
- * SIGNED REGION : bytes [0..23] ‖ [25..81]  (skipping [tokens] at offset 24)
- * CRC REGION    : bytes [0..145] with byte 24 zeroed during computation
+ * CRC REGION    : bytes [0..49] with byte 24 zeroed during computation
  */
 data class SosPacket(
     /** bits7-4=version(1), bits3-2=msgType, bits1-0=priority */
     val verFlags: Byte,
-    /** First 8 bytes of SHA-256(pubKey ‖ timestamp ‖ seq). Big-endian 8 bytes. */
+    /** First 8 bytes of SHA-256(nodeId ‖ timestamp ‖ seq). Big-endian 8 bytes. */
     val packetId: ByteArray,
     /** Unix epoch seconds, unsigned 32-bit stored as Long to avoid sign issues. */
     val timestamp: Long,
@@ -26,22 +25,16 @@ data class SosPacket(
     val headCount: UByte,
     /** 24-48. Demo override is in app config, NOT in this field. */
     val ttlHours: UByte,
-    /** Mutable per hop. NOT included in signature. */
+    /** Mutable per hop. */
     val tokens: UByte,
-    /** Ed25519 public key, 32 bytes. */
-    val senderPubKey: ByteArray,
     /** UTF-8/ASCII, zero-padded to 25 bytes. */
     val freeText: ByteArray,
-    /** Ed25519 signature over signed region, 64 bytes. */
-    val signature: ByteArray,
     /** CRC32 over CRC region (byte 24 treated as 0), 4 bytes big-endian. */
     val crc32: ByteArray,
 ) {
     init {
         require(packetId.size == 8)     { "packetId must be 8 bytes" }
-        require(senderPubKey.size == 32) { "senderPubKey must be 32 bytes" }
         require(freeText.size == 25)     { "freeText must be 25 bytes" }
-        require(signature.size == 64)    { "signature must be 64 bytes" }
         require(crc32.size == 4)         { "crc32 must be 4 bytes" }
     }
 
@@ -58,9 +51,7 @@ data class SosPacket(
             headCount == other.headCount &&
             ttlHours == other.ttlHours &&
             tokens == other.tokens &&
-            senderPubKey.contentEquals(other.senderPubKey) &&
             freeText.contentEquals(other.freeText) &&
-            signature.contentEquals(other.signature) &&
             crc32.contentEquals(other.crc32)
     }
 
@@ -74,9 +65,7 @@ data class SosPacket(
         result = 31 * result + headCount.hashCode()
         result = 31 * result + ttlHours.hashCode()
         result = 31 * result + tokens.hashCode()
-        result = 31 * result + senderPubKey.contentHashCode()
         result = 31 * result + freeText.contentHashCode()
-        result = 31 * result + signature.contentHashCode()
         result = 31 * result + crc32.contentHashCode()
         return result
     }
@@ -107,7 +96,7 @@ data class SosPacket(
     fun version(): Int = (verFlags.toInt() ushr 4) and 0x0F
 
     companion object {
-        const val SIZE_BYTES = 150
+        const val SIZE_BYTES = 54
         const val OFFSET_VER_FLAGS = 0
         const val OFFSET_PACKET_ID = 1
         const val OFFSET_TIMESTAMP = 9
@@ -117,16 +106,14 @@ data class SosPacket(
         const val OFFSET_HEAD_COUNT = 22
         const val OFFSET_TTL_HOURS = 23
         const val OFFSET_TOKENS = 24
-        const val OFFSET_SENDER_PUB_KEY = 25
-        const val OFFSET_FREE_TEXT = 57
-        const val OFFSET_SIGNATURE = 82
-        const val OFFSET_CRC32 = 146
+        const val OFFSET_FREE_TEXT = 25
+        const val OFFSET_CRC32 = 50
 
         /**
-         * Create, sign, and CRC-finalize a canonical SOS packet.
+         * Create and CRC-finalize a canonical SOS packet.
          */
         fun create(
-            signer: Ed25519Signer,
+            nodeId: ByteArray = ByteArray(4),
             triage: TriageLevel,
             headCount: UByte,
             freeText: String,
@@ -141,7 +128,7 @@ data class SosPacket(
             val verFlags = ((1 shl 4) or (MsgType.SOS.bits shl 2) or (priority and 0x03)).toByte()
 
             val idDigest = java.security.MessageDigest.getInstance("SHA-256")
-            idDigest.update(signer.publicKey)
+            idDigest.update(nodeId)
             val tsBytes = ByteArray(8).also { PacketCodec.putUInt32(it, 4, timestamp) }
             idDigest.update(tsBytes)
             val seqBytes = ByteArray(8).also { PacketCodec.putUInt32(it, 4, seq) }
@@ -166,20 +153,14 @@ data class SosPacket(
                 headCount = headCount,
                 ttlHours = ttlHours,
                 tokens = tokens,
-                senderPubKey = signer.publicKey,
                 freeText = paddedText,
-                signature = ByteArray(64),
                 crc32 = ByteArray(4)
             )
 
-            val signedRegion = PacketCodec.signedRegionFromPacket(partial)
-            val signature = signer.sign(signedRegion)
-
-            val withSig = partial.copy(signature = signature)
-            val encoded = PacketCodec.encode(withSig)
+            val encoded = PacketCodec.encode(partial)
             val crc32 = PacketCodec.computeCrc32Bytes(encoded)
 
-            return withSig.copy(crc32 = crc32)
+            return partial.copy(crc32 = crc32)
         }
     }
 }

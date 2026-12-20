@@ -44,7 +44,7 @@
 
     <!-- Home: SOS Active -->
     <string name="sos_active_title">Phones carrying your SOS</string>
-    <string name="sos_active_caption">Up to 8 copies can exist. Delivery isn’t confirmed.</string>
+    <string name="sos_active_caption">Up to %1$d copies can exist. Delivery isn’t confirmed.</string>
     <string name="key_sent">Sent</string>
     <string name="key_lifetime_left">Lifetime left</string>
     <string name="key_location">Location</string>
@@ -217,5 +217,29 @@
         <item quantity="one">Step %1$d of %2$d</item>
         <item quantity="other">Step %1$d of %2$d</item>
     </plurals>
+
+    <!-- Rescuer Console (M6.5) -->
+    <string name="rescuer_title">Rescuer</string>
+    <string name="rescuer_station_title">Station</string>
+    <string name="rescuer_mode_rescuer">Rescuer</string>
+    <string name="rescuer_mode_station">Station</string>
+    <string name="rescuer_download_area">Download area</string>
+    <string name="rescuer_sort_priority">Priority</string>
+    <string name="rescuer_sort_distance">Distance</string>
+    <string name="rescuer_queue_empty">No active SOS packets in range</string>
+    <string name="rescuer_queue_empty_sub">Listening over BLE. Packets within your selected radius appear here automatically, even offline.</string>
+    <string name="rescuer_start_rescue">Start rescue</string>
+    <string name="rescuer_open_nav">Navigate</string>
+    <string name="rescuer_mark_rescued">Mark rescued</string>
+    <string name="rescuer_offline_ready">Offline ready</string>
+    <string name="rescuer_retry">Retry download</string>
+    <string name="rescuer_direct_mode">Direct mode</string>
+    <string name="rescuer_map_mode">Map mode</string>
+    <string name="rescuer_off_route_warning">Off route — follow Direct mode bearing or return to highlighted path.</string>
+    <string name="rescuer_attribution">Protomaps · © OpenStreetMap contributors · © openrouteservice by HeiGIT</string>
+    <string name="rescuer_straight_line_label">Straight-line</string>
+    <string name="rescuer_route_label">Route</string>
+    <string name="rescuer_manual_loc_tag">Manual / approx location</string>
+    <string name="rescuer_unauthenticated_note">Demo mode: Rescuer console is unauthenticated.</string>
 </resources>
 

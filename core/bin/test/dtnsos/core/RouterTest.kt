@@ -9,10 +9,9 @@ class RouterTest {
     private val fakeRng = FakeRng(ByteArray(32) { 0x77.toByte() })
     private val muleNodeId = byteArrayOf(1, 2, 3, 4)
 
-    private fun createValidSosRaw(tokens: UByte = 8u): ByteArray {
-        val signer = Ed25519Signer.fromSeed(ByteArray(32) { 0x01 })
+    private fun createValidSosRaw(tokens: UByte = Config.DEFAULT_L.toUByte()): ByteArray {
         val packet = SosPacket.create(
-            signer = signer,
+            nodeId = byteArrayOf(0x01, 0x02, 0x03, 0x04),
             triage = TriageLevel.TRAPPED,
             headCount = 2u,
             freeText = "HELP NEEDED",
@@ -34,18 +33,18 @@ class RouterTest {
             rng = fakeRng
         )
 
-        val raw = createValidSosRaw(tokens = 8u)
+        val raw = createValidSosRaw(tokens = 64u)
         val actions = router.process(RouterEvent.Scanned(raw, rssi = -70, nowMs = fakeClock.nowMs()))
 
         // 1. Must emit Store action
         val storeAction = actions.filterIsInstance<RouterAction.Store>().firstOrNull()
         assertNotNull(storeAction, "Must emit Store action")
-        assertEquals(4u.toUByte(), storeAction?.packet?.tokens, "Adopted tokens must be floor(8/2) = 4")
+        assertEquals(32u.toUByte(), storeAction?.packet?.tokens, "Adopted tokens must be floor(64/2) = 32")
 
         // 2. Buffer must contain packet
         assertEquals(1, router.buffer.size)
         val held = router.buffer.getHeldPackets().first()
-        assertEquals(4, held.tokens)
+        assertEquals(32, held.tokens)
 
         // 3. Adv queue must contain encoded packet with 4 tokens
         val advQueueAction = actions.filterIsInstance<RouterAction.SetAdvertiseQueue>().firstOrNull()
@@ -89,7 +88,7 @@ class RouterTest {
     }
 
     @Test
-    fun `tampered signature is rejected by Router with SigInvalid`() {
+    fun `tampered payload is rejected by Router with CrcInvalid`() {
         val router = Router(
             role = NodeRole.MULE,
             nodeId = muleNodeId,
@@ -98,15 +97,13 @@ class RouterTest {
         )
 
         val raw = createValidSosRaw()
-        // Tamper coordinate (in signed region) and recompute CRC so CRC check passes
+        // Tamper coordinate without updating CRC
         raw[13] = (raw[13].toInt() xor 0x01).toByte()
-        val newCrc = PacketCodec.computeCrc32Bytes(raw)
-        newCrc.copyInto(raw, 146)
 
         val actions = router.process(RouterEvent.Scanned(raw, rssi = -70, nowMs = fakeClock.nowMs()))
         val dropAction = actions.filterIsInstance<RouterAction.Drop>().firstOrNull()
         assertNotNull(dropAction)
-        assertEquals(DropReason.SigInvalid, dropAction?.reason)
+        assertEquals(DropReason.CrcInvalid, dropAction?.reason)
     }
 
     @Test

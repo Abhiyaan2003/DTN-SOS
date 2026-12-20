@@ -28,6 +28,9 @@ interface MeshUiRepository {
     suspend fun completeOnboarding()
     suspend fun requestEnableBluetooth()
     fun currentLocation(): Flow<LocationUi>
+    fun notifyRescueAccepted(packetId: ByteArray) {}
+    fun notifyRescueCompleted(packetId: ByteArray) {}
+    fun setDeliveredPolicy(policy: dtnsos.core.DeliveredPolicy) {}
 }
 
 val LocalMeshUiRepository = staticCompositionLocalOf<MeshUiRepository> {

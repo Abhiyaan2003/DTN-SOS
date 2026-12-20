@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dtnsos.app.ui.components.GlassNavBar
 import dtnsos.app.ui.components.NavTab
@@ -24,10 +25,13 @@ import dtnsos.app.ui.screens.compose.ComposeSosSheet
 import dtnsos.app.ui.screens.home.HomeScreen
 import dtnsos.app.ui.screens.interrupts.*
 import dtnsos.app.ui.screens.onboarding.OnboardingScreen
+import dtnsos.app.ui.screens.rescuer.*
 import dtnsos.app.ui.screens.settings.BackgroundHelpScreen
 import dtnsos.app.ui.screens.settings.GatewaySetupScreen
 import dtnsos.app.ui.screens.settings.SettingsScreen
 import dtnsos.app.ui.theme.DtnColors
+import dtnsos.core.SosPacket
+import dtnsos.core.TriageLevel
 import kotlinx.coroutines.launch
 
 @Composable
@@ -42,6 +46,57 @@ fun AppGate(
     val packets by repo.packets.collectAsState()
     val settingsState by repo.settings.collectAsState()
     val onboardingComplete by repo.onboardingComplete.collectAsState()
+    val context = LocalContext.current
+
+    val rescuerController = remember {
+        RescuerController(
+            context = context.applicationContext,
+            onRescueAccepted = { repo.notifyRescueAccepted(it) },
+            onRescueCompleted = { repo.notifyRescueCompleted(it) },
+            onDeliveredPolicyChanged = { repo.setDeliveredPolicy(it) }
+        )
+    }
+    val rescuerState by rescuerController.state.collectAsState()
+    var showOfflineRegionsSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        repo.currentLocation().collect { loc ->
+            when (loc) {
+                is LocationUi.Ready -> rescuerController.updateRescuerLocation(loc.lat, loc.lon, hasFix = true)
+                is LocationUi.Approximate -> rescuerController.updateRescuerLocation(loc.lat, loc.lon, hasFix = false)
+                else -> Unit
+            }
+        }
+    }
+
+    LaunchedEffect(packets) {
+        val corePackets = packets.mapNotNull { p ->
+            val idBytes = p.msgIdHex.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray()
+            if (idBytes.size != 8) return@mapNotNull null
+            val triage = when (p.category) {
+                Category.FIRE, Category.TRAPPED -> TriageLevel.TRAPPED
+                Category.FLOOD -> if (p.severity == Severity.HIGH) TriageLevel.CRITICAL else TriageLevel.INJURED
+                Category.MEDICAL -> TriageLevel.INJURED
+            }
+            val freeBytes = ByteArray(25)
+            val rawText = p.message.toByteArray(Charsets.UTF_8)
+            rawText.copyInto(freeBytes, 0, 0, minOf(rawText.size, 25))
+            SosPacket(
+                verFlags = 0x10.toByte(),
+                packetId = idBytes,
+                timestamp = if (p.timestampSec > 0L) p.timestampSec else (System.currentTimeMillis() / 1000L) - 60L,
+                latitude = (p.lat * 1e7).toInt(),
+                longitude = (p.lon * 1e7).toInt(),
+                triage = triage.code,
+                headCount = p.people.coerceIn(1, 255).toUByte(),
+                ttlHours = p.lifetimeLeftHours.coerceIn(1, 48).toUByte(),
+                tokens = p.tokens.coerceIn(0, 255).toUByte(),
+                freeText = freeBytes,
+                crc32 = ByteArray(4)
+            )
+        }
+        rescuerController.updatePackets(corePackets)
+    }
 
     // Collect background haptic events
     LaunchedEffect(Unit) {
@@ -170,24 +225,50 @@ fun AppGate(
         // Tab content
         when (currentTab) {
             NavTab.HOME -> {
-                HomeScreen(
-                    state = meshState,
-                    onStartListening = {
-                        scope.launch { repo.setListening(true) }
-                    },
-                    onRequestStopListening = {
-                        activeSheet = ActiveSheet.StopListening
-                    },
-                    onNavigateToCarrying = {
-                        currentTab = NavTab.CARRYING
-                    },
-                    onRequestCancelSos = {
-                        activeSheet = ActiveSheet.CancelSos
-                    },
-                    onDebugLongClick = {
-                        currentSubScreen = SubScreen.StateGallery
+                if (meshState.role == Role.GATEWAY) {
+                    val navItem = rescuerState.activeNavItem
+                    if (navItem != null) {
+                        RescuerNavView(
+                            item = navItem,
+                            rescuerPos = rescuerState.rescuerPos,
+                            cachedRoute = rescuerState.activeNavRoute,
+                            activePackUri = rescuerState.activePackUri,
+                            directMode = rescuerState.directMode,
+                            onToggleDirectMode = { rescuerController.setDirectMode(it) },
+                            onMarkRescued = { rescuerController.markRescued(navItem) },
+                            onBack = { rescuerController.closeNavigation() }
+                        )
+                    } else {
+                        RescuerScreen(
+                            rescuerState = rescuerState,
+                            gatewayStats = meshState.gateway,
+                            onToggleStationMode = { rescuerController.setStationMode(it) },
+                            onRadiusChange = { rescuerController.setRadiusKm(it) },
+                            onSortChange = { rescuerController.setSortMode(it) },
+                            onSelectPacket = { rescuerController.selectPacket(it) },
+                            onOpenRegionsSheet = { showOfflineRegionsSheet = true }
+                        )
                     }
-                )
+                } else {
+                    HomeScreen(
+                        state = meshState,
+                        onStartListening = {
+                            scope.launch { repo.setListening(true) }
+                        },
+                        onRequestStopListening = {
+                            activeSheet = ActiveSheet.StopListening
+                        },
+                        onNavigateToCarrying = {
+                            currentTab = NavTab.CARRYING
+                        },
+                        onRequestCancelSos = {
+                            activeSheet = ActiveSheet.CancelSos
+                        },
+                        onDebugLongClick = {
+                            currentSubScreen = SubScreen.StateGallery
+                        }
+                    )
+                }
             }
             NavTab.CARRYING -> {
                 CarryingScreen(
@@ -308,6 +389,36 @@ fun AppGate(
         PacketDetailSheet(
             packet = packet,
             onDismiss = { inspectingPacket = null }
+        )
+    }
+
+    // Rescuer detail sheet
+    rescuerState.selectedPacketIdHex?.let { selectedId ->
+        val item = rescuerState.queue.firstOrNull { it.packet.packetIdHex() == selectedId }
+        if (item != null) {
+            SosRescueDetailSheet(
+                item = item,
+                downloadProgressPct = rescuerState.downloadProgressPct,
+                downloadError = rescuerState.downloadError,
+                offlineReady = rescuerState.offlineReadyForSelected,
+                onStartRescue = { rescuerController.startRescue(item) },
+                onOpenNavigation = { rescuerController.openNavigation(item) },
+                onMarkRescued = { rescuerController.markRescued(item) },
+                onDismiss = { rescuerController.selectPacket(null) }
+            )
+        }
+    }
+
+    // Offline PMTiles regions sheet
+    if (showOfflineRegionsSheet) {
+        OfflineRegionsSheet(
+            catalog = rescuerState.catalog,
+            downloaded = rescuerState.regions,
+            downloadProgressPct = rescuerState.downloadProgressPct,
+            downloadError = rescuerState.downloadError,
+            onDownloadPack = { rescuerController.downloadPack(it) },
+            onDeletePack = { rescuerController.deletePack(it) },
+            onDismiss = { showOfflineRegionsSheet = false }
         )
     }
 }

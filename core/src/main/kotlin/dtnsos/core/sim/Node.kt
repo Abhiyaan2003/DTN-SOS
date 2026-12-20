@@ -8,8 +8,7 @@ class SimNode(
     val nodeId: ByteArray,
     val tokenPolicy: TokenPolicy,
     val clock: Clock,
-    val rng: Rng,
-    val signer: Ed25519Signer = Ed25519Signer.generate(rng)
+    val rng: Rng
 ) {
     val router = Router(
         role = role,

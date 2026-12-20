@@ -3,6 +3,8 @@
 build/
 */build/
 .kotlin/
+bin/
+*/bin/
 
 # Android Studio / IntelliJ
 .idea/
@@ -13,6 +15,7 @@ out/
 
 # Local configuration (SDK path, credentials)
 local.properties
+dashboard/config.local.js
 
 # Build artifacts
 *.apk

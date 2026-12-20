@@ -11,19 +11,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dtnsos.app.R
+import dtnsos.app.net.MqttPublisher
 import dtnsos.app.ui.components.DtnTextField
 import dtnsos.app.ui.components.GhostButton
 import dtnsos.app.ui.components.PrimaryButton
 import dtnsos.app.ui.components.ScreenScaffold
 import dtnsos.app.ui.theme.DtnColors
 import dtnsos.app.ui.theme.DtnType
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -32,11 +33,19 @@ fun GatewaySetupScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val publisher = remember { MqttPublisher(context.applicationContext) }
 
-    var gatewayName by remember { mutableStateOf("Relief Camp Alpha") }
-    var brokerAddress by remember { mutableStateOf("broker.hivemq.com:8883") }
-    var accessToken by remember { mutableStateOf("dtn-secret-token") }
+    var sessionCode by remember { mutableStateOf(publisher.sessionCode()) }
+    var brokerAddress by remember { mutableStateOf("${publisher.brokerHost()}:${publisher.brokerPort()}") }
+    var accessToken by remember { mutableStateOf("") }
+    var orsApiKey by remember {
+        mutableStateOf(
+            context.getSharedPreferences("dtnsos_prefs", android.content.Context.MODE_PRIVATE)
+                .getString("ors_api_key", "") ?: ""
+        )
+    }
     var showToken by remember { mutableStateOf(false) }
 
     var isTesting by remember { mutableStateOf(false) }
@@ -72,9 +81,9 @@ fun GatewaySetupScreen(
 
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             DtnTextField(
-                value = gatewayName,
-                onValueChange = { gatewayName = it },
-                placeholder = stringResource(R.string.label_gateway_name)
+                value = sessionCode,
+                onValueChange = { sessionCode = it.uppercase().take(12) },
+                placeholder = "Session code (e.g. ABC123)"
             )
 
             DtnTextField(
@@ -88,6 +97,14 @@ fun GatewaySetupScreen(
                 value = accessToken,
                 onValueChange = { accessToken = it },
                 placeholder = stringResource(R.string.label_access_token),
+                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+            )
+
+            DtnTextField(
+                value = orsApiKey,
+                onValueChange = { orsApiKey = it },
+                placeholder = "OpenRouteService API key (optional; Direct mode works without it)",
                 visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
             )
@@ -113,9 +130,12 @@ fun GatewaySetupScreen(
                     isTesting = true
                     testResult = null
                     scope.launch {
-                        delay(800) // Simulated TLS connection
+                        val res = publisher.testConnection(brokerAddress)
                         isTesting = false
-                        testResult = true to "+ Connected"
+                        testResult = res.fold(
+                            onSuccess = { true to "+ Connected (TLS 8883)" },
+                            onFailure = { false to (it.message ?: "Connection failed") }
+                        )
                     }
                 }
             )
@@ -133,7 +153,12 @@ fun GatewaySetupScreen(
 
         PrimaryButton(
             text = stringResource(R.string.action_save_gateway),
-            onClick = onSaveAndBecomeGateway,
+            onClick = {
+                publisher.saveSettings(sessionCode, brokerAddress, accessToken)
+                context.getSharedPreferences("dtnsos_prefs", android.content.Context.MODE_PRIVATE)
+                    .edit().putString("ors_api_key", orsApiKey.trim()).apply()
+                onSaveAndBecomeGateway()
+            },
             enabled = testResult?.first == true
         )
     }

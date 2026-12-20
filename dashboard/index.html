@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dtn. dispatch — SOS Map</title>
+
+  <!-- Fonts: Plus Jakarta Sans + JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+
+  <!-- Leaflet (pinned 1.9.4) -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+
+  <!-- MQTT.js (pinned 5.10.1) -->
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="wordmark">dtn<span class="wordmark-dot">.</span></span>
+        <span class="brand-sub">dispatch</span>
+      </div>
+
+      <div class="topbar-controls">
+        <form id="session-form" class="session-form" autocomplete="off">
+          <label for="session-input" class="session-label">Session</label>
+          <input
+            id="session-input"
+            class="session-input"
+            type="text"
+            maxlength="12"
+            placeholder="ABC123"
+            aria-label="Session code"
+          />
+          <button type="submit" class="btn-cream-sm">Connect</button>
+        </form>
+
+        <button id="btn-locate" type="button" class="btn-ghost-sm" title="Center map on your location">
+          My location
+        </button>
+
+        <button id="btn-simulate" type="button" class="btn-ghost-sm" title="Add a local simulated SOS packet">
+          Simulate SOS
+        </button>
+
+        <button id="btn-clear" type="button" class="btn-ghost-sm" title="Clear displayed packets">
+          Clear
+        </button>
+
+        <div id="mqtt-pill" class="status-pill" role="status" aria-live="polite">
+          <span id="mqtt-dot" class="status-dot"></span>
+          <span id="mqtt-text">Connecting…</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace: Map + Sidebar -->
+    <main class="workspace">
+      <!-- Map Panel -->
+      <section class="map-panel" aria-label="SOS Packet Map">
+        <div id="map" class="map-canvas"></div>
+
+        <!-- Floating Map Legend -->
+        <div class="map-legend glass">
+          <span class="legend-item"><i class="dot dot-critical"></i>Critical</span>
+          <span class="legend-item"><i class="dot dot-trapped"></i>Trapped</span>
+          <span class="legend-item"><i class="dot dot-injured"></i>Injured</span>
+          <span class="legend-item"><i class="dot dot-supplies"></i>Supplies</span>
+        </div>
+
+        <!-- Floating Topic / Clock-Skew Notice -->
+        <div class="map-footer-pill glass">
+          <span id="topic-label" class="mono">dtnsos/—/packets</span>
+          <span class="sep">·</span>
+          <span>Latency = receivedAt − ts (subject to phone clock skew)</span>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Stats + Live Feed -->
+      <aside class="sidebar">
+        <!-- Stats Card -->
+        <section class="card hero-card">
+          <div class="hero-header">
+            <div>
+              <div class="caption-label">Unique SOS received</div>
+              <div id="stat-received" class="hero-number">0</div>
+            </div>
+            <div class="people-badge">
+              <div class="caption-label">People reported</div>
+              <div id="stat-people" class="people-number">0</div>
+            </div>
+          </div>
+
+          <div class="stat-footer">
+            <div class="stat-col">
+              <span class="stat-k">Duplicates</span>
+              <span id="stat-duplicates" class="stat-v">0</span>
+            </div>
+            <div class="stat-col">
+              <span class="stat-k">Invalid</span>
+              <span id="stat-invalid" class="stat-v">0</span>
+            </div>
+            <div class="stat-col">
+              <span class="stat-k">Avg latency</span>
+              <span id="stat-latency" class="stat-v">—</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Filter Chips -->
+        <div class="filter-row" role="group" aria-label="Filter by triage">
+          <button class="chip active" data-filter="ALL">All</button>
+          <button class="chip" data-filter="4">Critical</button>
+          <button class="chip" data-filter="3">Trapped</button>
+          <button class="chip" data-filter="2">Injured</button>
+          <button class="chip" data-filter="1">Supplies</button>
+        </div>
+
+        <!-- Live SOS Feed -->
+        <section class="card feed-card">
+          <div class="feed-header">
+            <h2 class="feed-title">Incoming packets</h2>
+            <span id="feed-count" class="caption-label">0 shown</span>
+          </div>
+
+          <div id="feed-empty" class="feed-empty">
+            <div class="empty-title">Waiting for gateway uploads</div>
+            <p class="empty-sub">
+              Gateway phones publish verified packets to
+              <span id="empty-topic" class="mono">dtnsos/ABC123/packets</span> over MQTT/TLS.
+              Use <strong>Simulate SOS</strong> to preview markers locally.
+            </p>
+          </div>
+
+          <ul id="feed-list" class="feed-list" aria-live="polite"></ul>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script src="config.local.js" onerror="void 0"></script>
+  <script src="app.js"></script>
+</body>
+</html>
+

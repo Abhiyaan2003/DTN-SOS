@@ -12,9 +12,9 @@ class PacketBufferTest {
         timestamp: Long = 1_000_000L,
         priority: Int = 0
     ): SosPacket {
-        val signer = Ed25519Signer.fromSeed(ByteArray(32) { idByte })
+        val nodeId = ByteArray(4) { idByte }
         return SosPacket.create(
-            signer = signer,
+            nodeId = nodeId,
             triage = triage,
             headCount = 1u,
             freeText = "BUFF TEST",

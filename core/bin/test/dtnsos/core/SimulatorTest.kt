@@ -33,7 +33,6 @@ class SimulatorTest {
                 freeText = "FLOOD RESCUE",
                 latitude = 22.5726,
                 longitude = 88.3639,
-                signer = victim.signer,
                 nowMs = clock.nowMs()
             )
         )
@@ -75,7 +74,7 @@ class SimulatorTest {
 
             val sim = Simulator(listOf(victim) + mules + listOf(gateway), contacts, clock, rng)
 
-            // L = 8 tokens
+            // L = 64 tokens
             victim.router.process(
                 RouterEvent.UserCreatedSos(
                     triage = TriageLevel.TRAPPED,
@@ -83,7 +82,6 @@ class SimulatorTest {
                     freeText = "BROADCAST TEST",
                     latitude = 0.0,
                     longitude = 0.0,
-                    signer = victim.signer,
                     nowMs = clock.nowMs()
                 )
             )

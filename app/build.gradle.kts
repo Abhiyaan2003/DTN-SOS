@@ -52,6 +52,15 @@ android {
         disable += "InvalidFragmentVersionForActivityResult"
     }
 
+    packaging {
+        resources {
+            excludes += listOf(
+                "META-INF/INDEX.LIST",
+                "META-INF/io.netty.versions.properties"
+            )
+        }
+    }
+
     testOptions {
         unitTests.all {
             it.useJUnitPlatform()
@@ -89,6 +98,12 @@ dependencies {
 
     // Location (optional for demo; allow runtime unavailability)
     implementation(libs.play.location)
+
+    // Rescuer Console: MapLibre Native (>= 11.7.0 for pmtiles://file://) & OkHttp
+    implementation(libs.maplibre)
+    implementation(libs.okhttp)
+    // MQTT over TLS 8883 (M5/M6.5)
+    implementation(libs.hivemq.mqtt)
 
     // Compose
     val composeBom = platform(libs.compose.bom)

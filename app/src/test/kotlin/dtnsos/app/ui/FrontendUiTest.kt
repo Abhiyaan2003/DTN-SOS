@@ -115,7 +115,7 @@ class FrontendUiTest {
         assertEquals(Category.TRAPPED, active?.category)
         assertEquals(3, active?.people)
         assertEquals(Severity.HIGH, active?.severity)
-        assertEquals(8, active?.maxCopies)
+        assertEquals(64, active?.maxCopies)
         assertEquals(1, active?.carriersSeen)
 
         // Cancel SOS

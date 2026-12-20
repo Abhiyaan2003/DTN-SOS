@@ -1,5 +1,6 @@
 package dtnsos.app.ui.data
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -7,7 +8,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.os.BatteryManager
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import dtnsos.app.ble.BleMode
 import dtnsos.app.ble.CapabilityChecker
@@ -121,6 +127,36 @@ class BleMeshUiRepository(
             }
         }
         context.registerReceiver(receiver, filter)
+        startLocationUpdates()
+    }
+
+    private fun startLocationUpdates() {
+        val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return
+
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        try {
+            val lastGps = if (hasFine) lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) else null
+            val lastNet = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+            val best = listOfNotNull(lastGps, lastNet).maxByOrNull { it.time }
+            if (best != null) {
+                locationBuffer.saveLocation(best.latitude, best.longitude, "GPS")
+                _currentLocation.value = LocationUi.Ready(best.latitude, best.longitude)
+            }
+
+            val listener = LocationListener { loc: Location ->
+                locationBuffer.saveLocation(loc.latitude, loc.longitude, "GPS")
+                _currentLocation.value = LocationUi.Ready(loc.latitude, loc.longitude)
+            }
+            if (hasFine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5_000L, 5f, listener, Looper.getMainLooper())
+            }
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5_000L, 10f, listener, Looper.getMainLooper())
+            }
+        } catch (_: SecurityException) {
+        }
     }
 
     fun syncFromService(service: BleForegroundService) {
@@ -194,7 +230,11 @@ class BleMeshUiRepository(
             distanceText = null,
             tokens = bp.tokens,
             state = state,
-            lifetimeLeftHours = p.ttlHours.toInt()
+            lifetimeLeftHours = p.ttlHours.toInt(),
+            lat = p.latitudeDegrees,
+            lon = p.longitudeDegrees,
+            timestampSec = p.timestamp,
+            locationManual = false
         )
     }
 
@@ -304,7 +344,7 @@ class BleMeshUiRepository(
             message = draft.message,
             sentSecondsAgo = 0,
             carriersSeen = 1,
-            maxCopies = 8,
+            maxCopies = dtnsos.core.Config.DEFAULT_L,
             lifetimeLeftHours = _settings.value.ttlHours,
             locationText = "${"%.2f".format(draft.lat)}°N, ${"%.2f".format(draft.lon)}°E",
             locationApproximate = false
@@ -391,5 +431,20 @@ class BleMeshUiRepository(
         _mesh.update { it.copy(bluetooth = BtState.ON) }
     }
 
-    override fun currentLocation(): Flow<LocationUi> = _currentLocation.asStateFlow()
+    override fun currentLocation(): Flow<LocationUi> {
+        startLocationUpdates()
+        return _currentLocation.asStateFlow()
+    }
+
+    override fun notifyRescueAccepted(packetId: ByteArray) {
+        getService()?.notifyRescueAccepted(packetId)
+    }
+
+    override fun notifyRescueCompleted(packetId: ByteArray) {
+        getService()?.notifyRescueCompleted(packetId)
+    }
+
+    override fun setDeliveredPolicy(policy: dtnsos.core.DeliveredPolicy) {
+        getService()?.setDeliveredPolicy(policy)
+    }
 }

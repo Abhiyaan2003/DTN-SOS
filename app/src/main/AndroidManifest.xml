@@ -47,8 +47,9 @@
     <!-- Haptic feedback for emergency UI alerts -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Internet for Gateway MQTT upload (M6) -->
+    <!-- Internet for Gateway MQTT upload (M6) & offline pack downloads (M6.5) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- BLE hardware requirement — soft, since we degrade gracefully. -->
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />

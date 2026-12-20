@@ -9,7 +9,7 @@ sealed class DropReason {
     /** Raw bytes shorter than [SosPacket.SIZE_BYTES]. */
     object LengthInvalid : DropReason()
 
-    /** CRC32 over [0..145] (byte 24 zeroed) does not match bytes [146..149]. */
+    /** CRC32 over [0..49] (byte 24 zeroed) does not match bytes [50..53]. */
     object CrcInvalid : DropReason()
 
     /** Version nibble (verFlags bits 7-4) != 1. */
@@ -23,9 +23,6 @@ sealed class DropReason {
 
     /** Both Bloom filters returned a hit — probable duplicate. */
     object BloomDuplicate : DropReason()
-
-    /** Ed25519 signature check failed over the signed region. */
-    object SigInvalid : DropReason()
 
     /** Buffer is at capacity and no eviction slot was available for this priority. */
     object BufferFull : DropReason()
