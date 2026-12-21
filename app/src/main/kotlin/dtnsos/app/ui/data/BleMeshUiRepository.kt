@@ -28,7 +28,9 @@ import dtnsos.core.TriageLevel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class BleMeshUiRepository(
@@ -128,7 +130,24 @@ class BleMeshUiRepository(
         }
         context.registerReceiver(receiver, filter)
         startLocationUpdates()
+        startSosTicker()
     }
+
+    private fun startSosTicker() {
+        scope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val currentSos = _mesh.value.sos
+                if (currentSos != null) {
+                    _mesh.update {
+                        it.copy(sos = currentSos.copy(sentSecondsAgo = currentSos.sentSecondsAgo + 1))
+                    }
+                }
+            }
+        }
+    }
+
+    private var locationUpdatesStarted = false
 
     private fun startLocationUpdates() {
         val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -144,6 +163,9 @@ class BleMeshUiRepository(
                 locationBuffer.saveLocation(best.latitude, best.longitude, "GPS")
                 _currentLocation.value = LocationUi.Ready(best.latitude, best.longitude)
             }
+
+            if (locationUpdatesStarted) return
+            locationUpdatesStarted = true
 
             val listener = LocationListener { loc: Location ->
                 locationBuffer.saveLocation(loc.latitude, loc.longitude, "GPS")
@@ -268,7 +290,11 @@ class BleMeshUiRepository(
 
     private fun readInitialLocation(): LocationUi {
         val cached = locationBuffer.getLastKnownLocation()
-        return LocationUi.Ready(cached.latitude, cached.longitude)
+        return if (cached.timestampMs > 0L) {
+            LocationUi.Ready(cached.latitude, cached.longitude)
+        } else {
+            LocationUi.Acquiring
+        }
     }
 
     override suspend fun setListening(on: Boolean) {
@@ -356,8 +382,20 @@ class BleMeshUiRepository(
     }
 
     override suspend fun cancelSos() {
+        getService()?.clearBuffer()
         _mesh.update { it.copy(sos = null) }
         _hapticEvents.emit(HapticEvent.Confirm)
+    }
+
+    override suspend fun clearBuffer() {
+        getService()?.clearBuffer()
+        _packets.value = emptyList()
+        _mesh.update { it.copy(carriedCount = 0) }
+        _hapticEvents.emit(HapticEvent.Confirm)
+    }
+
+    override fun refreshLocation() {
+        startLocationUpdates()
     }
 
     override suspend fun setRole(role: Role) {
@@ -446,5 +484,9 @@ class BleMeshUiRepository(
 
     override fun setDeliveredPolicy(policy: dtnsos.core.DeliveredPolicy) {
         getService()?.setDeliveredPolicy(policy)
+    }
+
+    override fun refreshGatewayMqtt() {
+        getService()?.refreshGatewayMqtt()
     }
 }

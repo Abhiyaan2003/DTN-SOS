@@ -202,6 +202,12 @@ class FakeMeshRepository(
         _hapticEvents.emit(HapticEvent.Confirm)
     }
 
+    override suspend fun clearBuffer() {
+        _packets.value = emptyList()
+        _mesh.update { it.copy(carriedCount = 0) }
+        _hapticEvents.emit(HapticEvent.Confirm)
+    }
+
     override suspend fun setRole(role: Role) {
         _settings.update { it.copy(role = role) }
         _mesh.update {

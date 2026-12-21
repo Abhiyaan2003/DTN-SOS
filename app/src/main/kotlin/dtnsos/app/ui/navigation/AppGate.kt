@@ -279,6 +279,9 @@ fun AppGate(
                     },
                     onStartListening = {
                         scope.launch { repo.setListening(true) }
+                    },
+                    onClearBuffer = {
+                        scope.launch { repo.clearBuffer() }
                     }
                 )
             }

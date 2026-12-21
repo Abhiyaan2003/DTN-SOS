@@ -51,6 +51,15 @@
             placeholder="ABC123"
             aria-label="Session code"
           />
+          <span class="session-sep">|</span>
+          <input
+            id="token-input"
+            class="token-input"
+            type="text"
+            maxlength="32"
+            placeholder="Token (optional)"
+            aria-label="Session token"
+          />
           <button type="submit" class="btn-cream-sm">Connect</button>
         </form>
 
@@ -85,6 +94,7 @@
           <span class="legend-item"><i class="dot dot-trapped"></i>Trapped</span>
           <span class="legend-item"><i class="dot dot-injured"></i>Injured</span>
           <span class="legend-item"><i class="dot dot-supplies"></i>Supplies</span>
+          <span class="legend-item"><i class="dot dot-gateway"></i>Gateway</span>
         </div>
 
         <!-- Floating Topic / Clock-Skew Notice -->
@@ -124,6 +134,18 @@
               <span id="stat-latency" class="stat-v">—</span>
             </div>
           </div>
+        </section>
+
+        <!-- Online Gateways / Rescuers -->
+        <section class="card gateways-card">
+          <div class="feed-header">
+            <h2 class="feed-title">Gateways / Rescuers</h2>
+            <span id="gw-count" class="caption-label">0 online</span>
+          </div>
+          <div id="gw-empty" class="empty-sub">
+            Waiting for Gateway devices on <span id="gw-topic" class="mono">dtnsos/ABC123/gateways</span>.
+          </div>
+          <ul id="gw-list" class="gw-list"></ul>
         </section>
 
         <!-- Filter Chips -->

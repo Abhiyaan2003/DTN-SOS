@@ -35,6 +35,7 @@ fun CarryingScreen(
     isListening: Boolean,
     onPacketClick: (PacketUi) -> Unit,
     onStartListening: () -> Unit,
+    onClearBuffer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     ScreenScaffold(
@@ -66,7 +67,11 @@ fun CarryingScreen(
                 modifier = Modifier.fillMaxWidth().weight(1f)
             )
         } else {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+            ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -82,6 +87,11 @@ fun CarryingScreen(
                     }
                 }
             }
+
+            GhostButton(
+                text = "Clear buffer",
+                onClick = { onClearBuffer() }
+            )
         }
     }
 }
@@ -103,6 +113,9 @@ private fun PacketRow(
     val subtitleParts = buildList {
         add(severityName)
         add(packet.ageText)
+        if (packet.lat != 0.0 || packet.lon != 0.0) {
+            add("${"%.4f".format(packet.lat)}, ${"%.4f".format(packet.lon)}")
+        }
         if (!packet.distanceText.isNullOrBlank()) {
             add(packet.distanceText)
         }

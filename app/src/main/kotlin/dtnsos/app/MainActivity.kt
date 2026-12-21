@@ -13,8 +13,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import dtnsos.app.service.BleForegroundService
 import dtnsos.app.ui.data.BleMeshUiRepository
 import dtnsos.app.ui.data.LocalMeshUiRepository
@@ -28,18 +30,19 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private var bleService: BleForegroundService? = null
+    private var bleServiceState by mutableStateOf<BleForegroundService?>(null)
     private var isBound = false
+    private var repositoryRef: BleMeshUiRepository? = null
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val binder = service as? BleForegroundService.LocalBinder
-            bleService = binder?.getService()
+            bleServiceState = binder?.getService()
             isBound = true
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            bleService = null
+            bleServiceState = null
             isBound = false
         }
     }
@@ -57,28 +60,40 @@ class MainActivity : ComponentActivity() {
 
         val permLauncher = registerForActivityResult(
             androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
-        ) { /* permissions updated */ }
+        ) {
+            repositoryRef?.refreshLocation()
+            if (PermissionHelper.hasAllPermissions(this)) {
+                val startIntent = Intent(this, BleForegroundService::class.java).apply {
+                    action = BleForegroundService.ACTION_START
+                }
+                androidx.core.content.ContextCompat.startForegroundService(this, startIntent)
+            }
+        }
 
         if (!PermissionHelper.hasAllPermissions(this)) {
             permLauncher.launch(PermissionHelper.getRequiredPermissions())
+        } else {
+            val startIntent = Intent(this, BleForegroundService::class.java).apply {
+                action = BleForegroundService.ACTION_START
+            }
+            androidx.core.content.ContextCompat.startForegroundService(this, startIntent)
         }
 
         setContent {
-            val scope = rememberCoroutineScope()
             val repository = remember {
                 BleMeshUiRepository(
                     context = applicationContext,
-                    getService = { bleService }
-                )
+                    getService = { bleServiceState }
+                ).also { repositoryRef = it }
             }
 
+            val boundService = bleServiceState
+
             // Sync with real service when available
-            LaunchedEffect(isBound, bleService) {
-                bleService?.let { service ->
-                    scope.launch {
-                        service.uiState.collectLatest {
-                            repository.syncFromService(service)
-                        }
+            LaunchedEffect(boundService) {
+                boundService?.let { service ->
+                    service.uiState.collectLatest {
+                        repository.syncFromService(service)
                     }
                 }
             }

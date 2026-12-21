@@ -11,8 +11,10 @@ import dtnsos.app.data.MqttOutboxEntity
 import dtnsos.app.data.RescueDao
 import dtnsos.app.data.RescuerDatabase
 import dtnsos.core.DecodeResult
+import dtnsos.core.MsgType
 import dtnsos.core.PacketCodec
 import dtnsos.core.SosPacket
+import dtnsos.core.TriageLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -42,6 +44,7 @@ class MqttPublisher(
     private var client: Mqtt5BlockingClient? = null
     private var connectedHost: String? = null
     private var connectedPort: Int = -1
+    private var subscribedDispatchTopic: String? = null
 
     fun sessionCode(): String =
         prefs.getString("session_code", DEFAULT_SESSION_CODE)
@@ -52,6 +55,9 @@ class MqttPublisher(
             ?.trim()?.ifBlank { DEFAULT_BROKER_HOST } ?: DEFAULT_BROKER_HOST
 
     fun brokerPort(): Int = prefs.getInt("broker_port", DEFAULT_BROKER_PORT)
+
+    fun sessionToken(): String =
+        prefs.getString("mqtt_access_token", "")?.trim().orEmpty()
 
     fun saveSettings(sessionCode: String, brokerAddress: String, accessToken: String) {
         val (host, port) = parseHostPort(brokerAddress)
@@ -73,7 +79,7 @@ class MqttPublisher(
         }
 
         val topic = "dtnsos/${sessionCode()}/packets"
-        val json = buildPacketJson(packet, gatewayIdHex, rssi, System.currentTimeMillis() / 1000L)
+        val json = buildPacketJson(packet, gatewayIdHex, rssi, System.currentTimeMillis() / 1000L, sessionToken())
         dao.enqueueMqtt(MqttOutboxEntity(topic = topic, payloadJson = json))
         Log.i(TAG, "Enqueued SOS ${packet.packetIdHex()} for $topic")
         return flushOutbox() > 0
@@ -81,7 +87,7 @@ class MqttPublisher(
 
     suspend fun publishRescueStatus(packetIdHex: String, status: String, rescuerIdHex: String): Boolean {
         val topic = "dtnsos/${sessionCode()}/status"
-        val json = buildStatusJson(packetIdHex, status, rescuerIdHex, System.currentTimeMillis() / 1000L)
+        val json = buildStatusJson(packetIdHex, status, rescuerIdHex, System.currentTimeMillis() / 1000L, sessionToken())
         dao.enqueueMqtt(MqttOutboxEntity(topic = topic, payloadJson = json))
         Log.i(TAG, "Enqueued status $status for $packetIdHex on $topic")
         return flushOutbox() > 0
@@ -167,6 +173,49 @@ class MqttPublisher(
         }
     }
 
+    suspend fun publishGatewayPresence(gatewayIdHex: String, lat: Double, lon: Double) = withContext(Dispatchers.IO) {
+        if (!isOnline()) return@withContext
+        val mqtt = ensureConnected() ?: return@withContext
+        val topic = "dtnsos/${sessionCode()}/gateways"
+        val json = buildGatewayPresenceJson(gatewayIdHex, lat, lon, System.currentTimeMillis() / 1000L, sessionToken())
+        try {
+            mqtt.publishWith()
+                .topic(topic)
+                .qos(MqttQos.AT_MOST_ONCE)
+                .retain(false)
+                .payload(json.toByteArray(Charsets.UTF_8))
+                .send()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Gateway presence publish failed: ${t.message}")
+        }
+    }
+
+    suspend fun ensureDispatchSubscribed(gatewayIdHex: String, onAssigned: (SosPacket) -> Unit) = withContext(Dispatchers.IO) {
+        if (!isOnline()) return@withContext
+        val mqtt = ensureConnected() ?: return@withContext
+        val topic = "dtnsos/${sessionCode()}/dispatch/$gatewayIdHex"
+        if (subscribedDispatchTopic == topic) return@withContext
+
+        try {
+            mqtt.toAsync().subscribeWith()
+                .topicFilter(topic)
+                .qos(MqttQos.AT_LEAST_ONCE)
+                .callback { publish ->
+                    val raw = String(publish.payloadAsBytes, Charsets.UTF_8)
+                    val pkt = parseDispatchPacket(raw, expectedToken = sessionToken())
+                    if (pkt != null) {
+                        Log.i(TAG, "Received dispatch assignment ${pkt.packetIdHex()}")
+                        onAssigned(pkt)
+                    }
+                }
+                .send()
+            subscribedDispatchTopic = topic
+            Log.i(TAG, "Subscribed to dispatch topic $topic")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Dispatch subscribe failed: ${t.message}")
+        }
+    }
+
     fun disconnect() {
         try {
             client?.disconnect()
@@ -175,6 +224,7 @@ class MqttPublisher(
         client = null
         connectedHost = null
         connectedPort = -1
+        subscribedDispatchTopic = null
     }
 
     private fun isOnline(): Boolean {
@@ -207,7 +257,13 @@ class MqttPublisher(
             return min(60_000L, 2_000L * (1L shl shift))
         }
 
-        fun buildPacketJson(packet: SosPacket, gatewayIdHex: String, rssi: Int, receivedAtSec: Long): String {
+        fun buildPacketJson(
+            packet: SosPacket,
+            gatewayIdHex: String,
+            rssi: Int,
+            receivedAtSec: Long,
+            sessionToken: String = ""
+        ): String {
             return JSONObject().apply {
                 put("id", packet.packetIdHex())
                 put("ts", packet.timestamp)
@@ -220,16 +276,84 @@ class MqttPublisher(
                 put("rssi", rssi)
                 put("tokens", packet.tokens.toInt())
                 put("receivedAt", receivedAtSec)
+                if (sessionToken.isNotBlank()) put("token", sessionToken)
             }.toString()
         }
 
-        fun buildStatusJson(packetIdHex: String, status: String, rescuerIdHex: String, tsSec: Long): String {
+        fun buildStatusJson(
+            packetIdHex: String,
+            status: String,
+            rescuerIdHex: String,
+            tsSec: Long,
+            sessionToken: String = ""
+        ): String {
             return JSONObject().apply {
                 put("id", packetIdHex)
                 put("status", status)
                 put("rescuerId", rescuerIdHex)
                 put("ts", tsSec)
+                if (sessionToken.isNotBlank()) put("token", sessionToken)
             }.toString()
+        }
+
+        fun buildGatewayPresenceJson(
+            gatewayIdHex: String,
+            lat: Double,
+            lon: Double,
+            tsSec: Long,
+            sessionToken: String = ""
+        ): String {
+            return JSONObject().apply {
+                put("gatewayId", gatewayIdHex)
+                put("lat", lat)
+                put("lon", lon)
+                put("status", "ONLINE")
+                put("ts", tsSec)
+                if (sessionToken.isNotBlank()) put("token", sessionToken)
+            }.toString()
+        }
+
+        fun parseDispatchPacket(jsonStr: String, expectedToken: String = ""): SosPacket? {
+            return try {
+                val obj = JSONObject(jsonStr)
+                if (expectedToken.isNotBlank()) {
+                    val incomingToken = obj.optString("token", "")
+                    if (incomingToken != expectedToken) return null
+                }
+                val idHex = obj.getString("id")
+                val idBytes = idHex.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray()
+                if (idBytes.size != 8) return null
+                val ts = obj.optLong("ts", System.currentTimeMillis() / 1000L)
+                val lat = obj.getDouble("lat")
+                val lon = obj.getDouble("lon")
+                val triage = TriageLevel.fromCode(obj.optInt("triage", 3).coerceIn(1, 4).toUByte())
+                val headCount = obj.optInt("headCount", 1).coerceIn(1, 255).toUByte()
+                val text = obj.optString("text", "")
+                val ttlHours = obj.optInt("ttlHours", 24).coerceIn(1, 48).toUByte()
+
+                val freeBytes = ByteArray(25)
+                val rawText = text.toByteArray(Charsets.UTF_8)
+                rawText.copyInto(freeBytes, 0, 0, minOf(rawText.size, 25))
+
+                val verFlags = ((1 shl 4) or (MsgType.SOS.bits shl 2)).toByte()
+                val partial = SosPacket(
+                    verFlags = verFlags,
+                    packetId = idBytes,
+                    timestamp = ts,
+                    latitude = (lat * 1e7).toInt(),
+                    longitude = (lon * 1e7).toInt(),
+                    triage = triage.code,
+                    headCount = headCount,
+                    ttlHours = ttlHours,
+                    tokens = 1u,
+                    freeText = freeBytes,
+                    crc32 = ByteArray(4)
+                )
+                val crc = PacketCodec.computeCrc32Bytes(PacketCodec.encode(partial))
+                partial.copy(crc32 = crc)
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 }

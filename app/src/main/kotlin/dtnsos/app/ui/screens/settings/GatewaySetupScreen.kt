@@ -23,6 +23,7 @@ import dtnsos.app.ui.components.DtnTextField
 import dtnsos.app.ui.components.GhostButton
 import dtnsos.app.ui.components.PrimaryButton
 import dtnsos.app.ui.components.ScreenScaffold
+import dtnsos.app.ui.data.LocalMeshUiRepository
 import dtnsos.app.ui.theme.DtnColors
 import dtnsos.app.ui.theme.DtnType
 import kotlinx.coroutines.launch
@@ -34,12 +35,13 @@ fun GatewaySetupScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val repo = LocalMeshUiRepository.current
     val scope = rememberCoroutineScope()
     val publisher = remember { MqttPublisher(context.applicationContext) }
 
     var sessionCode by remember { mutableStateOf(publisher.sessionCode()) }
     var brokerAddress by remember { mutableStateOf("${publisher.brokerHost()}:${publisher.brokerPort()}") }
-    var accessToken by remember { mutableStateOf("") }
+    var accessToken by remember { mutableStateOf(publisher.sessionToken()) }
     var orsApiKey by remember {
         mutableStateOf(
             context.getSharedPreferences("dtnsos_prefs", android.content.Context.MODE_PRIVATE)
@@ -96,7 +98,7 @@ fun GatewaySetupScreen(
             DtnTextField(
                 value = accessToken,
                 onValueChange = { accessToken = it },
-                placeholder = stringResource(R.string.label_access_token),
+                placeholder = "Session token (matches dashboard)",
                 visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
             )
@@ -157,9 +159,10 @@ fun GatewaySetupScreen(
                 publisher.saveSettings(sessionCode, brokerAddress, accessToken)
                 context.getSharedPreferences("dtnsos_prefs", android.content.Context.MODE_PRIVATE)
                     .edit().putString("ors_api_key", orsApiKey.trim()).apply()
+                repo.refreshGatewayMqtt()
                 onSaveAndBecomeGateway()
             },
-            enabled = testResult?.first == true
+            enabled = testResult?.first == true || sessionCode.isNotBlank()
         )
     }
 }

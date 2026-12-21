@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import dtnsos.app.ble.BleAdvertiser
 import dtnsos.app.ble.BleScanner
+import dtnsos.app.location.LocationBuffer
 import dtnsos.app.net.MqttPublisher
 import dtnsos.core.*
 import kotlinx.coroutines.*
@@ -56,7 +57,9 @@ class BleForegroundService : Service() {
     private var scanner: BleScanner? = null
     private var tickerJob: Job? = null
     private var mqttPublisher: MqttPublisher? = null
+    private var locationBuffer: LocationBuffer? = null
     private val lastRssiById = HashMap<String, Int>()
+    private var gatewayHeartbeatTick = 0
 
     // Pure Router instance
     lateinit var router: Router
@@ -74,6 +77,7 @@ class BleForegroundService : Service() {
         super.onCreate()
         createNotificationChannel()
         mqttPublisher = MqttPublisher(applicationContext)
+        locationBuffer = LocationBuffer(applicationContext)
 
         router = Router(
             role = NodeRole.MULE,
@@ -123,6 +127,9 @@ class BleForegroundService : Service() {
                 deliveredPolicy = router.deliveredPolicy
             )
             _uiState.value = _uiState.value.copy(role = newRole)
+            if (newRole == NodeRole.GATEWAY) {
+                publishGatewayHeartbeatAndSubscribe()
+            }
         }
     }
 
@@ -137,6 +144,13 @@ class BleForegroundService : Service() {
                 bloomFilter = router.bloomFilter,
                 deliveredPolicy = policy
             )
+        }
+    }
+
+    fun refreshGatewayMqtt() {
+        mqttPublisher?.disconnect()
+        if (router.role == NodeRole.GATEWAY) {
+            publishGatewayHeartbeatAndSubscribe()
         }
     }
 
@@ -155,6 +169,9 @@ class BleForegroundService : Service() {
     }
 
     fun createSos(triage: TriageLevel, headCount: UByte, freeText: String, lat: Double, lon: Double) {
+        if (!_uiState.value.isRunning) {
+            startDtn()
+        }
         serviceScope.launch(singleThreadContext) {
             val nowMs = System.currentTimeMillis()
             val actions = router.process(
@@ -193,11 +210,36 @@ class BleForegroundService : Service() {
                 advertiser?.rotate()
                 serviceScope.launch(Dispatchers.IO) {
                     mqttPublisher?.flushOutbox()
+                    if (router.role == NodeRole.GATEWAY && (++gatewayHeartbeatTick % 6 == 1)) {
+                        publishGatewayHeartbeatAndSubscribe()
+                    }
                 }
             }
         }
 
         _uiState.value = _uiState.value.copy(isRunning = true)
+    }
+
+    private fun publishGatewayHeartbeatAndSubscribe() {
+        val publisher = mqttPublisher ?: return
+        val gwIdHex = nodeId.joinToString("") { "%02x".format(it) }
+        val loc = locationBuffer?.getLastKnownLocation()
+        val lat = loc?.latitude ?: LocationBuffer.DEFAULT_LAT
+        val lon = loc?.longitude ?: LocationBuffer.DEFAULT_LON
+
+        serviceScope.launch(Dispatchers.IO) {
+            publisher.publishGatewayPresence(gwIdHex, lat, lon)
+            publisher.ensureDispatchSubscribed(gwIdHex) { assignedPacket ->
+                serviceScope.launch(singleThreadContext) {
+                    router.buffer.add(assignedPacket, System.currentTimeMillis())
+                    _uiState.value = _uiState.value.copy(
+                        heldPacketsCount = router.buffer.getHeldPackets().size,
+                        heldPackets = router.buffer.getHeldPackets(),
+                        lastEventMessage = "[DISPATCH] Assigned SOS ${assignedPacket.packetIdHex()}"
+                    )
+                }
+            }
+        }
     }
 
     private fun stopDtn() {

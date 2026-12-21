@@ -64,6 +64,11 @@ fun PacketDetailSheet(
                 showDivider = true
             )
             KeyValueRow(
+                label = stringResource(R.string.key_location),
+                value = "${"%.5f".format(packet.lat)}, ${"%.5f".format(packet.lon)}",
+                showDivider = true
+            )
+            KeyValueRow(
                 label = stringResource(R.string.key_age),
                 value = packet.ageText,
                 showDivider = true
