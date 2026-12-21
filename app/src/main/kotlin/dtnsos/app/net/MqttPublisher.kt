@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.hivemq.client.mqtt.MqttClientTransportConfig
 import com.hivemq.client.mqtt.datatypes.MqttQos
 import com.hivemq.client.mqtt.mqtt5.Mqtt5BlockingClient
 import com.hivemq.client.mqtt.mqtt5.Mqtt5Client
@@ -18,6 +19,9 @@ import dtnsos.core.TriageLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.util.UUID
 import kotlin.math.min
 
@@ -133,18 +137,41 @@ class MqttPublisher(
     suspend fun testConnection(brokerAddress: String): Result<Unit> = withContext(Dispatchers.IO) {
         val (host, port) = parseHostPort(brokerAddress)
         try {
-            val testClient = Mqtt5Client.builder()
-                .identifier("dtnsos-test-${UUID.randomUUID().toString().take(8)}")
-                .serverHost(host)
-                .serverPort(port)
-                .sslWithDefaultConfig()
-                .buildBlocking()
+            val testClient = buildMqttClient("dtnsos-test-${UUID.randomUUID().toString().take(8)}", host, port)
             testClient.connect()
             testClient.disconnect()
             Result.success(Unit)
         } catch (t: Throwable) {
             Result.failure(t)
         }
+    }
+
+    private fun buildMqttClient(id: String, host: String, port: Int): Mqtt5BlockingClient {
+        System.setProperty("java.net.preferIPv4Stack", "true")
+        System.setProperty("java.net.preferIPv6Addresses", "false")
+        val ipv4Addr = runCatching {
+            InetAddress.getAllByName(host)
+                .firstOrNull { it is Inet4Address }
+                ?.let { InetAddress.getByAddress(host, it.address) }
+        }.getOrNull()
+
+        val transport = if (ipv4Addr != null) {
+            MqttClientTransportConfig.builder()
+                .serverAddress(InetSocketAddress(ipv4Addr, port))
+                .sslWithDefaultConfig()
+                .build()
+        } else {
+            MqttClientTransportConfig.builder()
+                .serverHost(host)
+                .serverPort(port)
+                .sslWithDefaultConfig()
+                .build()
+        }
+
+        return Mqtt5Client.builder()
+            .identifier(id)
+            .transportConfig(transport)
+            .buildBlocking()
     }
 
     private fun ensureConnected(): Mqtt5BlockingClient? {
@@ -156,12 +183,7 @@ class MqttPublisher(
         }
         return try {
             disconnect()
-            val c = Mqtt5Client.builder()
-                .identifier(clientId)
-                .serverHost(host)
-                .serverPort(port)
-                .sslWithDefaultConfig()
-                .buildBlocking()
+            val c = buildMqttClient(clientId, host, port)
             c.connect()
             client = c
             connectedHost = host
@@ -173,11 +195,16 @@ class MqttPublisher(
         }
     }
 
-    suspend fun publishGatewayPresence(gatewayIdHex: String, lat: Double, lon: Double) = withContext(Dispatchers.IO) {
+    suspend fun publishGatewayPresence(
+        gatewayIdHex: String,
+        lat: Double,
+        lon: Double,
+        status: String = "ONLINE"
+    ) = withContext(Dispatchers.IO) {
         if (!isOnline()) return@withContext
         val mqtt = ensureConnected() ?: return@withContext
         val topic = "dtnsos/${sessionCode()}/gateways"
-        val json = buildGatewayPresenceJson(gatewayIdHex, lat, lon, System.currentTimeMillis() / 1000L, sessionToken())
+        val json = buildGatewayPresenceJson(gatewayIdHex, lat, lon, System.currentTimeMillis() / 1000L, sessionToken(), status)
         try {
             mqtt.publishWith()
                 .topic(topic)
@@ -186,9 +213,12 @@ class MqttPublisher(
                 .payload(json.toByteArray(Charsets.UTF_8))
                 .send()
         } catch (t: Throwable) {
-            Log.w(TAG, "Gateway presence publish failed: ${t.message}")
+            Log.w(TAG, "Gateway presence ($status) publish failed: ${t.message}")
         }
     }
+
+    suspend fun publishGatewayOffline(gatewayIdHex: String) =
+        publishGatewayPresence(gatewayIdHex, 0.0, 0.0, status = "OFFLINE")
 
     suspend fun ensureDispatchSubscribed(gatewayIdHex: String, onAssigned: (SosPacket) -> Unit) = withContext(Dispatchers.IO) {
         if (!isOnline()) return@withContext
@@ -227,7 +257,7 @@ class MqttPublisher(
         subscribedDispatchTopic = null
     }
 
-    private fun isOnline(): Boolean {
+    fun isOnline(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
@@ -301,13 +331,14 @@ class MqttPublisher(
             lat: Double,
             lon: Double,
             tsSec: Long,
-            sessionToken: String = ""
+            sessionToken: String = "",
+            status: String = "ONLINE"
         ): String {
             return JSONObject().apply {
                 put("gatewayId", gatewayIdHex)
                 put("lat", lat)
                 put("lon", lon)
-                put("status", "ONLINE")
+                put("status", status)
                 put("ts", tsSec)
                 if (sessionToken.isNotBlank()) put("token", sessionToken)
             }.toString()

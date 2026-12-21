@@ -59,6 +59,7 @@ class BleForegroundService : Service() {
     private var mqttPublisher: MqttPublisher? = null
     private var locationBuffer: LocationBuffer? = null
     private val lastRssiById = HashMap<String, Int>()
+    private val uploadedToMqttIds = HashSet<String>()
     private var gatewayHeartbeatTick = 0
 
     // Pure Router instance
@@ -117,6 +118,7 @@ class BleForegroundService : Service() {
 
     fun setRole(newRole: NodeRole) {
         serviceScope.launch(singleThreadContext) {
+            val prevRole = router.role
             router = Router(
                 role = newRole,
                 nodeId = nodeId,
@@ -129,6 +131,8 @@ class BleForegroundService : Service() {
             _uiState.value = _uiState.value.copy(role = newRole)
             if (newRole == NodeRole.GATEWAY) {
                 publishGatewayHeartbeatAndSubscribe()
+            } else if (prevRole == NodeRole.GATEWAY) {
+                publishGatewayOffline()
             }
         }
     }
@@ -190,6 +194,7 @@ class BleForegroundService : Service() {
 
     fun clearBuffer() {
         serviceScope.launch(singleThreadContext) {
+            uploadedToMqttIds.clear()
             val actions = router.process(RouterEvent.ClearBuffer)
             handleRouterActions(actions)
             advertiser?.updateQueue(emptyList())
@@ -207,6 +212,7 @@ class BleForegroundService : Service() {
                 delay(Config.ROTATION_MS)
                 val actions = router.process(RouterEvent.Tick(System.currentTimeMillis()))
                 handleRouterActions(actions)
+                uploadHeldPacketsIfOnline()
                 advertiser?.rotate()
                 serviceScope.launch(Dispatchers.IO) {
                     mqttPublisher?.flushOutbox()
@@ -242,7 +248,18 @@ class BleForegroundService : Service() {
         }
     }
 
+    private fun publishGatewayOffline() {
+        val publisher = mqttPublisher ?: return
+        val gwIdHex = nodeId.joinToString("") { "%02x".format(it) }
+        serviceScope.launch(Dispatchers.IO) {
+            publisher.publishGatewayOffline(gwIdHex)
+        }
+    }
+
     private fun stopDtn() {
+        if (router.role == NodeRole.GATEWAY) {
+            publishGatewayOffline()
+        }
         tickerJob?.cancel()
         advertiser?.stop()
         scanner?.stop()
@@ -283,9 +300,11 @@ class BleForegroundService : Service() {
                 }
                 is RouterAction.Store -> {
                     Log.i(TAG, "Stored SOS packet: ${action.packet.packetIdHex()}")
+                    uploadHeldPacketsIfOnline()
                 }
                 is RouterAction.PublishToMqtt -> {
                     val idHex = action.packet.packetIdHex()
+                    uploadedToMqttIds.add(idHex)
                     val rssi = lastRssiById[idHex] ?: -70
                     val gwIdHex = nodeId.joinToString("") { "%02x".format(it) }
                     Log.i(TAG, "Gateway delivered SOS: $idHex")
@@ -310,6 +329,23 @@ class BleForegroundService : Service() {
             heldPacketsCount = router.buffer.getHeldPackets().size,
             heldPackets = router.buffer.getHeldPackets()
         )
+    }
+
+    private fun uploadHeldPacketsIfOnline() {
+        val publisher = mqttPublisher ?: return
+        if (!publisher.isOnline()) return
+        val reporterIdHex = nodeId.joinToString("") { "%02x".format(it) }
+        for (item in router.buffer.getHeldPackets()) {
+            val idHex = item.packet.packetIdHex()
+            if (uploadedToMqttIds.add(idHex)) {
+                val rssi = lastRssiById[idHex] ?: -70
+                val pkt = item.packet
+                Log.i(TAG, "Device is online (${router.role}); uploading SOS $idHex to dashboard")
+                serviceScope.launch(Dispatchers.IO) {
+                    publisher.publishPacket(pkt, reporterIdHex, rssi)
+                }
+            }
+        }
     }
 
     private fun startForegroundNotification() {

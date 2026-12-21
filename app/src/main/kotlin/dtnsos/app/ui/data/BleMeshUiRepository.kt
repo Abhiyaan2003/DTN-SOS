@@ -12,7 +12,9 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import dtnsos.app.ble.BleMode
@@ -148,6 +150,58 @@ class BleMeshUiRepository(
     }
 
     private var locationUpdatesStarted = false
+    private var bestLocation: Location? = null
+
+    private fun isBetterLocation(candidate: Location, currentBest: Location?): Boolean {
+        if (candidate.latitude == 0.0 && candidate.longitude == 0.0) return false
+        if (currentBest == null) return true
+
+        val timeDelta = candidate.time - currentBest.time
+        val isSignificantlyNewer = timeDelta > 120_000L
+        val isSignificantlyOlder = timeDelta < -120_000L
+
+        val candidateHighAccProvider = candidate.provider == LocationManager.GPS_PROVIDER || candidate.provider == "fused"
+        val currentHighAccProvider = currentBest.provider == LocationManager.GPS_PROVIDER || currentBest.provider == "fused"
+
+        // Do not overwrite a recent accurate GPS/Fused fix with a coarse network/cell-tower fix
+        if (currentHighAccProvider && !candidateHighAccProvider && candidate.accuracy > 100f && timeDelta < 300_000L) {
+            return false
+        }
+
+        if (isSignificantlyNewer) return true
+        if (isSignificantlyOlder) return false
+
+        val accuracyDelta = candidate.accuracy - currentBest.accuracy
+        val isMoreAccurate = accuracyDelta <= 0f
+        val isSignificantlyLessAccurate = accuracyDelta > 50f
+        val isFromSameProvider = candidate.provider == currentBest.provider
+
+        return when {
+            isMoreAccurate -> true
+            timeDelta > 0L && !isSignificantlyLessAccurate && (isFromSameProvider || candidateHighAccProvider) -> true
+            else -> false
+        }
+    }
+
+    private fun isExactFix(loc: Location): Boolean {
+        if (loc.provider == LocationManager.GPS_PROVIDER) return true
+        if (loc.provider == "fused" && loc.hasAccuracy() && loc.accuracy <= 65f) return true
+        return loc.hasAccuracy() && loc.accuracy <= 35f
+    }
+
+    private fun acceptLocation(loc: Location) {
+        if (!isBetterLocation(loc, bestLocation)) return
+        bestLocation = loc
+        if (isExactFix(loc)) {
+            locationBuffer.saveLocation(loc.latitude, loc.longitude, "GPS")
+            _currentLocation.value = LocationUi.Ready(loc.latitude, loc.longitude)
+        } else {
+            // Coarse tower/network fix: keep GPS acquiring, do not overwrite a saved GPS fix
+            if (_currentLocation.value !is LocationUi.Ready) {
+                _currentLocation.value = LocationUi.Approximate(loc.latitude, loc.longitude, 0)
+            }
+        }
+    }
 
     private fun startLocationUpdates() {
         val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -157,25 +211,50 @@ class BleMeshUiRepository(
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
         try {
             val lastGps = if (hasFine) lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) else null
+            val lastFused = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.allProviders.contains(LocationManager.FUSED_PROVIDER)) {
+                lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER)
+            } else null
             val lastNet = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            val best = listOfNotNull(lastGps, lastNet).maxByOrNull { it.time }
-            if (best != null) {
-                locationBuffer.saveLocation(best.latitude, best.longitude, "GPS")
-                _currentLocation.value = LocationUi.Ready(best.latitude, best.longitude)
-            }
+            listOfNotNull(lastNet, lastFused, lastGps).forEach { acceptLocation(it) }
 
             if (locationUpdatesStarted) return
             locationUpdatesStarted = true
 
-            val listener = LocationListener { loc: Location ->
-                locationBuffer.saveLocation(loc.latitude, loc.longitude, "GPS")
-                _currentLocation.value = LocationUi.Ready(loc.latitude, loc.longitude)
+            val listener = LocationListener { loc: Location -> acceptLocation(loc) }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val activeProvider = when {
+                    hasFine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.allProviders.contains(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                    else -> null
+                }
+                if (activeProvider != null) {
+                    lm.getCurrentLocation(activeProvider, null, context.mainExecutor) { loc ->
+                        if (loc != null) acceptLocation(loc)
+                    }
+                }
             }
-            if (hasFine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5_000L, 5f, listener, Looper.getMainLooper())
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val highAccReq = LocationRequest.Builder(2_000L)
+                    .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                    .setMinUpdateIntervalMillis(1_000L)
+                    .setMinUpdateDistanceMeters(0f)
+                    .build()
+                if (hasFine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, highAccReq, context.mainExecutor, listener)
+                }
+                if (hasFine && lm.allProviders.contains(LocationManager.FUSED_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, highAccReq, context.mainExecutor, listener)
+                }
+            } else {
+                if (hasFine && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2_000L, 0f, listener, Looper.getMainLooper())
+                }
             }
             if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5_000L, 10f, listener, Looper.getMainLooper())
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 10_000L, 20f, listener, Looper.getMainLooper())
             }
         } catch (_: SecurityException) {
         }
@@ -290,10 +369,12 @@ class BleMeshUiRepository(
 
     private fun readInitialLocation(): LocationUi {
         val cached = locationBuffer.getLastKnownLocation()
-        return if (cached.timestampMs > 0L) {
+        if (cached.timestampMs <= 0L) return LocationUi.Acquiring
+        val ageMs = (System.currentTimeMillis() - cached.timestampMs).coerceAtLeast(0L)
+        return if (ageMs <= 120_000L) {
             LocationUi.Ready(cached.latitude, cached.longitude)
         } else {
-            LocationUi.Acquiring
+            LocationUi.Approximate(cached.latitude, cached.longitude, (ageMs / 60_000L).toInt().coerceAtLeast(1))
         }
     }
 
@@ -334,9 +415,6 @@ class BleMeshUiRepository(
             Category.FIRE -> if (draft.severity == Severity.HIGH) TriageLevel.CRITICAL else TriageLevel.TRAPPED
             Category.FLOOD -> if (draft.severity == Severity.HIGH) TriageLevel.TRAPPED else TriageLevel.SUPPLIES
         }
-
-        // Save location to cache buffer
-        locationBuffer.saveLocation(draft.lat, draft.lon, "Emergency SOS")
 
         // Ensure service is running and broadcast packet
         val service = getService()
