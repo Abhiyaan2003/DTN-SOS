@@ -282,14 +282,35 @@
     });
   }
 
+  function removeGateway(gatewayId) {
+    state.gateways.delete(gatewayId);
+    const marker = state.gatewayMarkers.get(gatewayId);
+    if (marker) {
+      map.removeLayer(marker);
+      state.gatewayMarkers.delete(gatewayId);
+    }
+    const line = state.dispatchLines.get(gatewayId);
+    if (line) {
+      map.removeLayer(line);
+      state.dispatchLines.delete(gatewayId);
+    }
+  }
+
   function handleGatewayPresence(data) {
-    if (!data || typeof data.gatewayId !== "string" || typeof data.lat !== "number" || typeof data.lon !== "number") return;
+    if (!data || typeof data.gatewayId !== "string") return;
+    if (String(data.status || "ONLINE").toUpperCase() === "OFFLINE") {
+      removeGateway(data.gatewayId);
+      renderGateways();
+      return;
+    }
+    if (typeof data.lat !== "number" || typeof data.lon !== "number") return;
     const gw = {
       gatewayId: data.gatewayId,
       lat: data.lat,
       lon: data.lon,
       status: data.status || "ONLINE",
       ts: data.ts || Math.floor(Date.now() / 1000),
+      lastSeenMs: Date.now(),
     };
     state.gateways.set(gw.gatewayId, gw);
 
@@ -309,6 +330,21 @@
     }
     renderGateways();
   }
+
+  // Auto-prune gateways that stop sending heartbeats (e.g. app closed or battery died)
+  setInterval(() => {
+    const now = Date.now();
+    let changed = false;
+    for (const [id, gw] of state.gateways.entries()) {
+      if (now - (gw.lastSeenMs || 0) > 25000) {
+        removeGateway(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      renderGateways();
+    }
+  }, 5000);
 
   function assignNearestVictim(gatewayId) {
     const gw = state.gateways.get(gatewayId);
