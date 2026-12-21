@@ -108,7 +108,7 @@ body {
 }
 
 .session-input {
-  width: 82px;
+  width: 78px;
   background: transparent;
   border: none;
   outline: none;
@@ -117,6 +117,21 @@ body {
   font-size: 13px;
   font-weight: 500;
   text-transform: uppercase;
+}
+
+.session-sep {
+  color: var(--border-strong);
+  font-size: 12px;
+}
+
+.token-input {
+  width: 112px;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
 }
 
 .btn-cream-sm {
@@ -254,6 +269,7 @@ body {
 .dot-trapped  { background: var(--accent-dot); }
 .dot-injured  { background: var(--warning); }
 .dot-supplies { background: var(--info); }
+.dot-gateway  { background: var(--positive); }
 
 .map-footer-pill {
   position: absolute;
@@ -486,6 +502,64 @@ body {
 .tag.rescued {
   border-color: var(--positive);
   color: var(--positive);
+}
+
+.tag.assigned {
+  border-color: var(--info);
+  color: var(--info);
+}
+
+.gateways-card {
+  padding: 16px 18px;
+}
+
+.gw-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.gw-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.gw-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gw-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.gw-coords {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.gw-marker {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  background: var(--positive);
+  border: 2px solid #fff;
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.55);
 }
 
 .feed-item-msg {

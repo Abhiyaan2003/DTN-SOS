@@ -16,9 +16,13 @@
   // ─── State ────────────────────────────────────────────────────────────────
   const state = {
     sessionCode: resolveSessionFromUrl() || DEFAULT_SESSION,
+    sessionToken: resolveTokenFromUrl(),
     client: null,
     packets: new Map(), // id -> normalized packet
     markers: new Map(), // id -> Leaflet marker
+    gateways: new Map(), // gatewayId -> { gatewayId, lat, lon, status, ts }
+    gatewayMarkers: new Map(), // gatewayId -> Leaflet marker
+    dispatchLines: new Map(), // gatewayId -> Leaflet polyline
     userLocation: null, // [lat, lon]
     userMarker: null,
     duplicates: 0,
@@ -30,6 +34,7 @@
   // ─── DOM Refs ─────────────────────────────────────────────────────────────
   const sessionForm = document.getElementById("session-form");
   const sessionInput = document.getElementById("session-input");
+  const tokenInput = document.getElementById("token-input");
   const btnLocate = document.getElementById("btn-locate");
   const btnSimulate = document.getElementById("btn-simulate");
   const btnClear = document.getElementById("btn-clear");
@@ -47,6 +52,10 @@
   const feedList = document.getElementById("feed-list");
   const feedEmpty = document.getElementById("feed-empty");
   const feedCount = document.getElementById("feed-count");
+  const gwList = document.getElementById("gw-list");
+  const gwEmpty = document.getElementById("gw-empty");
+  const gwCount = document.getElementById("gw-count");
+  const gwTopicEl = document.getElementById("gw-topic");
   const filterChips = Array.from(document.querySelectorAll(".chip"));
 
   // ─── Leaflet Map Setup ────────────────────────────────────────────────────
@@ -123,12 +132,46 @@
     return s ? s.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "") : "";
   }
 
+  function resolveTokenFromUrl() {
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get("t");
+    return t ? t.trim() : "";
+  }
+
+  function isTokenValid(data) {
+    if (!state.sessionToken) return true;
+    return data && typeof data.token === "string" && data.token === state.sessionToken;
+  }
+
   function topicFor(code) {
     return `dtnsos/${code}/packets`;
   }
 
   function statusTopicFor(code) {
     return `dtnsos/${code}/status`;
+  }
+
+  function gatewaysTopicFor(code) {
+    return `dtnsos/${code}/gateways`;
+  }
+
+  function dispatchTopicFor(code, gatewayId) {
+    return `dtnsos/${code}/dispatch/${gatewayId}`;
+  }
+
+  function haversineMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+  }
+
+  function formatMeters(m) {
+    return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
   }
 
   function setMqttStatus(status, label) {
@@ -163,22 +206,33 @@
   }
 
   // ─── MQTT Connection ──────────────────────────────────────────────────────
-  function connectMqtt(sessionCode) {
+  function connectMqtt(sessionCode, sessionToken) {
     if (state.client) {
       try { state.client.end(true); } catch (_) {}
       state.client = null;
     }
 
     state.sessionCode = sessionCode || DEFAULT_SESSION;
+    if (typeof sessionToken === "string") {
+      state.sessionToken = sessionToken.trim();
+    }
     sessionInput.value = state.sessionCode;
+    if (tokenInput) tokenInput.value = state.sessionToken;
 
     const topic = topicFor(state.sessionCode);
     const statusTopic = statusTopicFor(state.sessionCode);
+    const gwTopic = gatewaysTopicFor(state.sessionCode);
     topicLabel.textContent = topic;
     emptyTopic.textContent = topic;
+    if (gwTopicEl) gwTopicEl.textContent = gwTopic;
 
     const url = new URL(window.location.href);
     url.searchParams.set("s", state.sessionCode);
+    if (state.sessionToken) {
+      url.searchParams.set("t", state.sessionToken);
+    } else {
+      url.searchParams.delete("t");
+    }
     window.history.replaceState({}, "", url.toString());
 
     if (typeof window.mqtt === "undefined") {
@@ -197,7 +251,7 @@
 
     client.on("connect", () => {
       setMqttStatus("connected", "Connected");
-      client.subscribe([topic, statusTopic], { qos: 1 }, (err) => {
+      client.subscribe([topic, statusTopic, gwTopic], { qos: 1 }, (err) => {
         if (err) setMqttStatus("offline", "Subscribe failed");
       });
     });
@@ -209,8 +263,15 @@
     client.on("message", (msgTopic, payload) => {
       try {
         const data = JSON.parse(payload.toString());
+        if (!isTokenValid(data)) {
+          state.invalid++;
+          renderStats();
+          return;
+        }
         if (msgTopic === statusTopic) {
           handleStatusUpdate(data);
+        } else if (msgTopic === gwTopic) {
+          handleGatewayPresence(data);
         } else {
           ingestPacket(data, false);
         }
@@ -219,6 +280,122 @@
         renderStats();
       }
     });
+  }
+
+  function handleGatewayPresence(data) {
+    if (!data || typeof data.gatewayId !== "string" || typeof data.lat !== "number" || typeof data.lon !== "number") return;
+    const gw = {
+      gatewayId: data.gatewayId,
+      lat: data.lat,
+      lon: data.lon,
+      status: data.status || "ONLINE",
+      ts: data.ts || Math.floor(Date.now() / 1000),
+    };
+    state.gateways.set(gw.gatewayId, gw);
+
+    const existing = state.gatewayMarkers.get(gw.gatewayId);
+    if (existing) {
+      existing.setLatLng([gw.lat, gw.lon]);
+    } else {
+      const icon = L.divIcon({
+        className: "",
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+        html: `<div class="gw-marker"></div>`,
+      });
+      const marker = L.marker([gw.lat, gw.lon], { icon }).addTo(map);
+      marker.bindPopup(`<strong>Gateway ${escapeHtml(gw.gatewayId)}</strong><br/>${gw.lat.toFixed(4)}, ${gw.lon.toFixed(4)}`);
+      state.gatewayMarkers.set(gw.gatewayId, marker);
+    }
+    renderGateways();
+  }
+
+  function assignNearestVictim(gatewayId) {
+    const gw = state.gateways.get(gatewayId);
+    if (!gw) return;
+
+    const candidates = Array.from(state.packets.values()).filter((p) => !p.rescued);
+    if (candidates.length === 0) return;
+
+    let nearest = null;
+    let bestDist = Infinity;
+    for (const pkt of candidates) {
+      const d = haversineMeters(gw.lat, gw.lon, pkt.lat, pkt.lon);
+      if (d < bestDist) {
+        bestDist = d;
+        nearest = pkt;
+      }
+    }
+    if (!nearest) return;
+
+    nearest.assignedTo = gw.gatewayId;
+    const dispatchObj = {
+      gatewayId: gw.gatewayId,
+      id: nearest.id,
+      ts: nearest.ts,
+      lat: nearest.lat,
+      lon: nearest.lon,
+      triage: nearest.triage,
+      headCount: nearest.headCount,
+      text: nearest.text,
+      ttlHours: 24,
+      assignedAt: Math.floor(Date.now() / 1000),
+    };
+    if (state.sessionToken) {
+      dispatchObj.token = state.sessionToken;
+    }
+    const dispatchPayload = JSON.stringify(dispatchObj);
+
+    if (state.client && state.client.connected) {
+      state.client.publish(dispatchTopicFor(state.sessionCode, gw.gatewayId), dispatchPayload, { qos: 1, retain: false });
+    }
+
+    const prevLine = state.dispatchLines.get(gw.gatewayId);
+    if (prevLine) map.removeLayer(prevLine);
+    const line = L.polyline(
+      [
+        [gw.lat, gw.lon],
+        [nearest.lat, nearest.lon],
+      ],
+      { color: "#2FA8F0", weight: 2.5, dashArray: "6, 6" }
+    ).addTo(map);
+    state.dispatchLines.set(gw.gatewayId, line);
+    map.fitBounds(line.getBounds(), { padding: [50, 50] });
+
+    renderAll();
+  }
+
+  function renderGateways() {
+    const gws = Array.from(state.gateways.values());
+    gwCount.textContent = `${gws.length} online`;
+    gwEmpty.style.display = gws.length === 0 ? "block" : "none";
+    gwList.innerHTML = "";
+
+    const hasCandidates = Array.from(state.packets.values()).some((p) => !p.rescued);
+
+    for (const gw of gws) {
+      const li = document.createElement("li");
+      li.className = "gw-item";
+      li.innerHTML = `
+        <div class="gw-info">
+          <div class="gw-title">
+            <span class="dot dot-gateway"></span>
+            <span class="mono">GW ${escapeHtml(gw.gatewayId)}</span>
+          </div>
+          <div class="gw-coords">${gw.lat.toFixed(4)}, ${gw.lon.toFixed(4)}</div>
+        </div>
+        <button class="btn-cream-sm" ${hasCandidates ? "" : "disabled"}>Assign nearest</button>
+      `;
+      const btn = li.querySelector("button");
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        assignNearestVictim(gw.gatewayId);
+      });
+      li.addEventListener("click", () => {
+        map.setView([gw.lat, gw.lon], Math.max(map.getZoom(), 14), { animate: true });
+      });
+      gwList.appendChild(li);
+    }
   }
 
   function handleStatusUpdate(data) {
@@ -352,7 +529,9 @@
       const peopleStr = pkt.headCount === 1 ? "1 person" : `${pkt.headCount} people`;
       const rightTag = pkt.rescued
         ? `<span class="tag rescued">Rescued</span>`
-        : (pkt.simulated ? `<span class="tag sim">Simulated</span>` : `<span class="tag mono">${escapeHtml(pkt.id.slice(0, 8))}</span>`);
+        : (pkt.assignedTo
+            ? `<span class="tag assigned">→ GW ${escapeHtml(pkt.assignedTo)}</span>`
+            : (pkt.simulated ? `<span class="tag sim">Simulated</span>` : `<span class="tag mono">${escapeHtml(pkt.id.slice(0, 8))}</span>`));
       const li = document.createElement("li");
       li.className = "feed-item";
       li.innerHTML = `
@@ -386,13 +565,15 @@
   function renderAll() {
     renderStats();
     renderFeed();
+    renderGateways();
   }
 
   // ─── Event Listeners ──────────────────────────────────────────────────────
   sessionForm.addEventListener("submit", (e) => {
     e.preventDefault();
     const cleaned = sessionInput.value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
-    if (cleaned) connectMqtt(cleaned);
+    const tok = tokenInput ? tokenInput.value.trim() : "";
+    if (cleaned) connectMqtt(cleaned, tok);
   });
 
   filterChips.forEach((chip) => {
@@ -416,6 +597,10 @@
       map.removeLayer(marker);
     }
     state.markers.clear();
+    for (const line of state.dispatchLines.values()) {
+      map.removeLayer(line);
+    }
+    state.dispatchLines.clear();
     renderAll();
   });
 
@@ -456,7 +641,7 @@
   }, 10000);
 
   // Boot
-  connectMqtt(state.sessionCode);
+  connectMqtt(state.sessionCode, state.sessionToken);
   requestUserLocation(false);
 })();
 
